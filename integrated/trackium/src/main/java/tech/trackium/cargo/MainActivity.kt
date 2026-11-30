@@ -255,7 +255,8 @@ class MainActivity : Activity() {
 
     private fun renderFieldMap(value: JSONObject) {
         val standalone = value.optBoolean("local_field_map")
-        val card = box(content,"Field map")
+        val card = box(content, if (standalone) "Field map" else "Tracker field map")
+        if (!standalone) card.addView(label(CargoPresentation.value(value, "label"),16f,text,true))
         val key = fieldKey(value)
         val latest = PhysicalPositions.current(value)
         val history = PhysicalPositions.history(value)
@@ -284,8 +285,12 @@ class MainActivity : Activity() {
         }
         card.addView(label(if (offline.isEmpty()) "No offline basemap loaded" else "Offline road linework · OpenStreetMap contributors",12f,muted))
         if (!standalone) {
-            card.addView(label(if (latest == null) "Waiting for an eligible physical fix" else
-                "Mint: last known unverified fix · rings: buffered reports",14f,muted))
+            card.addView(label(if (latest == null) "No eligible tracker position for the map. Check observation history for received reports." else
+                "Mint: last-known unverified tracker position · rings: buffered reports",14f,muted))
+            if (latest != null) {
+                card.addView(label("Device measurement (UTC) · ${latest.measured}",12f,muted))
+                card.addView(label("Gateway receipt (UTC) · ${latest.received}",12f,muted))
+            }
             if (value.optBoolean("field_offline"))
                 card.addView(label("Observation source unavailable. Rechecking while this screen is open.",14f,amber))
             button(card,"Refresh tracker observation") {
