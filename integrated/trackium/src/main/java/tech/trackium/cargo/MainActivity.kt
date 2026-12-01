@@ -59,6 +59,7 @@ class MainActivity : Activity() {
     private var fieldDialog: AlertDialog? = null
     private var roadPreview: Pair<String,FieldRoads.Road>? = null
     private var fieldViewportKey = ""
+    private var showPositioningLabels = true
     private var fieldViewport = ObservationPlot.Viewport()
     private var offlineLinework: List<List<LocalFieldPlan.Stop>>? = null
     private val fieldPoll = object : Runnable {
@@ -259,6 +260,10 @@ class MainActivity : Activity() {
         val key = fieldKey(value)
         val latest = PhysicalPositions.current(value)
         val history = PhysicalPositions.history(value)
+        val radioHistory = PhysicalPositions.radioPositions(value)
+        val radio = radioHistory.firstOrNull {
+            it.measured.isAfter(java.time.Instant.now().minusSeconds(300))
+        }
         val plan = key?.let { runCatching { LocalFieldPlan.read(c.secure,it) }.getOrNull() }
         val catalog = key?.let { runCatching { c.secure.read(it+"-road") }.getOrNull() }
         val savedRoads = catalog?.let { runCatching { FieldRoads.saved(it) }.getOrNull() }
@@ -267,13 +272,13 @@ class MainActivity : Activity() {
         val road = preview ?: active
         val offline = offlineLinework ?: runCatching { FieldRoads.offlineRoads(c.secure.read("field-basemap")) }
             .getOrDefault(emptyList()).also { offlineLinework = it }
-        if (latest != null || history.isNotEmpty() || !plan.isNullOrEmpty() || road != null || offline.isNotEmpty()) {
+        if (latest != null || radio != null || history.isNotEmpty() || !plan.isNullOrEmpty() || road != null || offline.isNotEmpty()) {
             val viewportKey = listOf(key,value.optString("id"),road?.encodedLegs?.hashCode(),offline.hashCode()).joinToString("/")
             if (fieldViewportKey != viewportKey) {
                 fieldViewportKey = viewportKey
                 fieldViewport = ObservationPlot.Viewport()
             }
-            val plot = ObservationPlot(this,latest,history,plan.orEmpty(),road,offline,fieldViewport,amber,mint,muted)
+            val plot = ObservationPlot(this,latest,history,plan.orEmpty(),road,offline,fieldViewport,amber,mint,muted,radio,showPositioningLabels)
             card.addView(plot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,dp(290)))
             val controls = LinearLayout(this)
             card.addView(controls)
@@ -284,6 +289,28 @@ class MainActivity : Activity() {
         }
         card.addView(label(if (offline.isEmpty()) "No offline basemap loaded" else "Offline road linework · OpenStreetMap contributors",12f,muted))
         if (!standalone) {
+            if (value.has("radio_positions")) {
+                card.addView(android.widget.CheckBox(this).apply {
+                    text = "Show positioning labels"
+                    isChecked = showPositioningLabels
+                    setOnCheckedChangeListener { _, checked ->
+                        showPositioningLabels = checked
+                        render()
+                    }
+                })
+                card.addView(label(
+                    if (radio == null) "No recent Wi-Fi estimate"
+                    else "Square: approximate Wi-Fi position · unverified",
+                    14f,muted))
+                if (radioHistory.isNotEmpty()) button(card,"Wi-Fi positioning history") {
+                    val historyText = radioHistory.joinToString("\n\n") {
+                        val accuracy = it.accuracy?.let { radius -> "$radius m" } ?: "Unknown"
+                        "Approximate Wi-Fi · unverified\nProvider: ${it.provider}\nMeasured: ${it.measured}" +
+                            "\nReceived: ${it.received}\nEstimated accuracy: $accuracy"
+                    }
+                    dialog("Wi-Fi positioning history",historyText)
+                }
+            }
             card.addView(label(if (latest == null) "Waiting for an eligible physical fix" else
                 "Mint: last known unverified fix · rings: buffered reports",14f,muted))
             if (value.optBoolean("field_offline"))
@@ -775,6 +802,7 @@ class MainActivity : Activity() {
                 record.put("status",JSONObject().put("enabled",true))
                 record.put("location",JSONObject().put("device_id",id).put("location",result.opt("location")))
                 record.put("history",JSONObject().put("events",result.getJSONArray("history")))
+                result.optJSONArray("radio_positions")?.let { record.put("radio_positions",it) }
             } else record.put("field_offline",true)
             runOnUiThread {
                 if (sessionStarted && TrackiumCoreAccess.authorized() && epoch == fieldEpoch && tab == "Devices" &&
@@ -800,7 +828,9 @@ class MainActivity : Activity() {
             }
             val result = runCatching {
                 registry.put("status",c.gateway.read("/v1/devices/$id/status"))
-                registry.put("location",c.gateway.read("/v1/devices/$id/location"))
+                val location = c.gateway.read("/v1/devices/$id/location")
+                registry.put("location",location)
+                location.optJSONArray("radio_positions")?.let { registry.put("radio_positions",it) }
                 registry.put("history",c.gateway.read("/v1/devices/$id/events?limit=20"))
             }.getOrElse {
                 registry.remove("status"); registry.remove("location"); registry.remove("history")
