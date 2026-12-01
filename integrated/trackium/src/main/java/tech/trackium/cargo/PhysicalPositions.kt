@@ -7,6 +7,26 @@ internal object PhysicalPositions {
     data class Fix(val latitude: Double, val longitude: Double, val measured: Instant,
                    val received: Instant, val buffered: Boolean)
 
+    data class RadioPosition(val point: LocalFieldPlan.Stop, val measured: Instant,
+                             val received: Instant, val accuracy: Double?, val provider: String)
+
+    fun radioPositions(device: JSONObject): List<RadioPosition> {
+        if (!isPhysical(device) || disabled(device)) return emptyList()
+        return CargoPresentation.records(device.optJSONArray("radio_positions")).take(50).mapNotNull { row ->
+            if (row.optString("status") != "resolved") return@mapNotNull null
+            val point = row.optJSONObject("position") ?: return@mapNotNull null
+            if (point.optString("source") != "wifi" || point.optString("trust") != "unverified")
+                return@mapNotNull null
+            val latitude = (point.opt("latitude") as? Number)?.toDouble() ?: return@mapNotNull null
+            val longitude = (point.opt("longitude") as? Number)?.toDouble() ?: return@mapNotNull null
+            if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return@mapNotNull null
+            val measured = instant(row.optString("measured_at")) ?: return@mapNotNull null
+            val received = instant(row.optString("received_at")) ?: return@mapNotNull null
+            val accuracy = (point.opt("accuracy_m") as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0 }
+            RadioPosition(LocalFieldPlan.Stop(latitude, longitude), measured, received, accuracy, row.optString("provider"))
+        }
+    }
+
     fun isPhysical(device: JSONObject) =
         device.optString("identity_kind") == "physical" || device.optString("mode") == "real"
 

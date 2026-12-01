@@ -21,14 +21,16 @@ internal class ObservationPlot(
     private val viewport: Viewport,
     private val planColor: Int,
     private val accent: Int,
-    private val secondary: Int
+    private val secondary: Int,
+    private val radio: PhysicalPositions.RadioPosition? = null,
+    private val showRadioLabel: Boolean = true
 ) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private fun stop(fix: PhysicalPositions.Fix) = LocalFieldPlan.Stop(fix.latitude,fix.longitude)
     private val latest = latest
     data class Viewport(var zoom: Float=1f,var x: Float=0f,var y: Float=0f,var fitRoute: Boolean=false)
     private val all = plan + (history + listOfNotNull(latest)).map(::stop) +
-        road?.legs.orEmpty().flatten()
+        road?.legs.orEmpty().flatten() + listOfNotNull(radio?.point)
     private val anchorPoints = all.ifEmpty { offline.flatten() }
     private val fitPoints get() = if (viewport.fitRoute && road != null) road.legs.flatten() else anchorPoints
     private val scaleGesture = ScaleGestureDetector(context,object:ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -113,5 +115,17 @@ internal class ObservationPlot(
         }
         history.forEach { point(it,secondary,4f,it.buffered) }
         latest?.let { point(it,accent,7f,false) }
+        radio?.let {
+            val x = plotX(it.point)
+            val y = plotY(it.point)
+            paint.color = planColor
+            paint.style = Paint.Style.STROKE
+            canvas.drawRect(x - 6*density,y - 6*density,x + 6*density,y + 6*density,paint)
+            paint.style = Paint.Style.FILL
+            if (showRadioLabel) {
+                paint.textSize = 12 * resources.displayMetrics.scaledDensity
+                canvas.drawText("Wi-Fi · approximate",x + 9*density,y,paint)
+            }
+        }
     }
 }
