@@ -224,6 +224,12 @@ class NativeGateway(private val secure: SecureStore) : GatewayPort {
 
     fun read(path: String) = request(path)
 
+    internal fun fieldScope(deviceId: String): String {
+        val session = secure.config().getJSONObject("session")
+        check(java.time.Instant.parse(session.getString("expires_at")) > java.time.Instant.now())
+        return listOf(origin,tenant,ProofProtocol.sha(session.getString("token")),deviceId).joinToString("/")
+    }
+
     fun signedJob(id: String): JSONObject {
         require(Regex("[0-9a-f-]{36}").matches(id))
         return request("/v1/proofs/$id/local-job")

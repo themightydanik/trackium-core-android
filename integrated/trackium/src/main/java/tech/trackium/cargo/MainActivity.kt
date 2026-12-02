@@ -53,6 +53,7 @@ class MainActivity : Activity() {
 
     private val fieldHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var fieldEpoch = 0
+    private var cellScope: String? = null
     private var officialDevices: JSONArray? = null
     private var officialDevicesRequested = false
     private var pendingDeviceScan: String? = null
@@ -132,12 +133,13 @@ class MainActivity : Activity() {
     override fun onPause() {
         fieldHandler.removeCallbacks(fieldPoll)
         fieldEpoch++
+        cellScope = null
         officialDevices = null
         officialDevicesRequested = false
         fieldDialog?.dismiss()
         roadPreview = null
         detailValue?.takeIf { PhysicalPositions.isPhysical(it) }?.apply {
-            remove("location"); remove("history"); remove("status")
+            remove("location"); remove("history"); remove("status"); remove("last_cell_position")
         }
         if (sessionStarted) {
             c.listener = null
@@ -258,6 +260,10 @@ class MainActivity : Activity() {
         val card = box(content,"Field map")
         val key = fieldKey(value)
         val latest = PhysicalPositions.current(value)
+        val nativeScopeValid = value.has("official_installation") ||
+            (cellScope != null && runCatching { c.gateway.fieldScope(value.optString("id")) == cellScope }.getOrDefault(false))
+        if (!nativeScopeValid) value.remove("last_cell_position")
+        val cell = PhysicalPositions.cell(value)
         val history = PhysicalPositions.history(value)
         val plan = key?.let { runCatching { LocalFieldPlan.read(c.secure,it) }.getOrNull() }
         val catalog = key?.let { runCatching { c.secure.read(it+"-road") }.getOrNull() }
@@ -267,13 +273,13 @@ class MainActivity : Activity() {
         val road = preview ?: active
         val offline = offlineLinework ?: runCatching { FieldRoads.offlineRoads(c.secure.read("field-basemap")) }
             .getOrDefault(emptyList()).also { offlineLinework = it }
-        if (latest != null || history.isNotEmpty() || !plan.isNullOrEmpty() || road != null || offline.isNotEmpty()) {
+        if (latest != null || cell != null || history.isNotEmpty() || !plan.isNullOrEmpty() || road != null || offline.isNotEmpty()) {
             val viewportKey = listOf(key,value.optString("id"),road?.encodedLegs?.hashCode(),offline.hashCode()).joinToString("/")
             if (fieldViewportKey != viewportKey) {
                 fieldViewportKey = viewportKey
                 fieldViewport = ObservationPlot.Viewport()
             }
-            val plot = ObservationPlot(this,latest,history,plan.orEmpty(),road,offline,fieldViewport,amber,mint,muted)
+            val plot = ObservationPlot(this,latest,history,plan.orEmpty(),road,offline,fieldViewport,amber,mint,muted,cell)
             card.addView(plot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,dp(290)))
             val controls = LinearLayout(this)
             card.addView(controls)
@@ -284,8 +290,20 @@ class MainActivity : Activity() {
         }
         card.addView(label(if (offline.isEmpty()) "No offline basemap loaded" else "Offline road linework · OpenStreetMap contributors",12f,muted))
         if (!standalone) {
-            card.addView(label(if (latest == null) "Waiting for an eligible physical fix" else
-                "Mint: last known unverified fix · rings: buffered reports",14f,muted))
+            card.addView(label(if (latest == null) "No eligible GNSS fix" else
+                "Mint: last known unverified GNSS fix · rings: buffered reports",14f,muted))
+            cell?.let {
+                val age = it.age(java.time.Instant.now())
+                val lastKnown = value.optBoolean("field_offline") ||
+                    age in setOf(PhysicalPositions.CellAge.HISTORICAL,PhysicalPositions.CellAge.UNKNOWN)
+                card.addView(label(
+                    (if (lastKnown) "Last known" else "Approximate") + " Cell/LBS · unverified",16f,amber,true))
+                card.addView(label("Dashed blue circle · accuracy radius: ${it.accuracy} m · ${age.name.lowercase()} measurement",14f,muted))
+                card.addView(label("Device measurement (UTC): ${it.measured ?: "Unknown"}\n" +
+                    "Gateway receipt (UTC): ${it.received}\nProvider resolution (UTC): ${it.resolved}",14f,muted))
+            }
+            if (value.optBoolean("field_access_unavailable"))
+                card.addView(label("Authorized observations unavailable. Refresh or check the device grant.",14f,amber))
             if (value.optBoolean("field_offline"))
                 card.addView(label("Observation source unavailable. Rechecking while this screen is open.",14f,amber))
             button(card,"Refresh tracker observation") {
@@ -546,7 +564,7 @@ class MainActivity : Activity() {
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
                 override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
-                    if (sections[position] != tab) { currentScroll?.let { scrollPositions[tab]=it.scrollY };focusId=0;detailTitle=null;detailValue=null;currentScroll=null;tab = sections[position]; render() }
+                    if (sections[position] != tab) { fieldEpoch++; cellScope=null; currentScroll?.let { scrollPositions[tab]=it.scrollY };focusId=0;detailTitle=null;detailValue=null;currentScroll=null;tab = sections[position]; render() }
                 }
             }
         }
@@ -579,7 +597,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Uses the existing Activity back stack")
     override fun onBackPressed() {
-        if(detailValue!=null){detailValue=null;detailTitle=null;currentScroll=null;render()}
+        if(detailValue!=null){fieldEpoch++;cellScope=null;detailValue=null;detailTitle=null;currentScroll=null;render()}
         else if (tab != "Dashboard") { currentScroll=null;tab = "Dashboard";focusId=0;render() } else super.onBackPressed()
     }
 
@@ -760,39 +778,57 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun markFieldUnavailable(record: JSONObject, previous: JSONObject?, failure: Throwable) {
+        // A new location response (including null), or a disabled status, supersedes the cache.
+        val canReuse = !record.has("location") && record.optJSONObject("status")?.optBoolean("enabled",true) != false
+        for (field in listOf("status","location","history","last_cell_position")) record.remove(field)
+        val cached = PhysicalPositions.retainCell(previous.takeIf { canReuse },failure)
+        if (cached == null) record.put("field_access_unavailable",true)
+        else record.put("last_cell_position",cached).put("field_offline",true)
+    }
+
     private fun loadOfficialObservation(device: JSONObject, replace: Boolean = false) {
         val installation = device.optString("official_installation").ifBlank { device.getString("id") }
         val id = device.getString("device_id")
-        val epoch = fieldEpoch
+        val epoch = ++fieldEpoch
+        val scope = "official/${OfficialDeviceAccess.origin}/$installation/$id"
+        val previous = PhysicalPositions.cellSnapshot(detailValue.takeIf { replace },cellScope,scope)
         c.task {
             val record = JSONObject().put("id",id).put("device_id",id).put("label",device.getString("label"))
                 .put("official_installation",installation).put("permission",device.getString("permission"))
                 .put("identity_kind","physical").put("enabled",device.optBoolean("enabled",true))
             val result = runCatching {
-                OfficialDeviceAccess.request("observations",JSONObject().put("installation_id",installation))
-            }.getOrNull()
-            if (result != null) {
+                val response = OfficialDeviceAccess.request("observations",JSONObject().put("installation_id",installation))
+                record.put("history",JSONObject().put("events",response.getJSONArray("history")))
                 record.put("status",JSONObject().put("enabled",true))
-                record.put("location",JSONObject().put("device_id",id).put("location",result.opt("location")))
-                record.put("history",JSONObject().put("events",result.getJSONArray("history")))
-            } else record.put("field_offline",true)
+                record.put("location",JSONObject().put("device_id",id).put("location",response.opt("location")))
+                record.put("last_cell_position",response.optJSONObject("last_cell_position"))
+            }.onFailure { markFieldUnavailable(record,previous,it) }
             runOnUiThread {
                 if (sessionStarted && TrackiumCoreAccess.authorized() && epoch == fieldEpoch && tab == "Devices" &&
                     (!replace || detailValue?.optString("official_installation") == installation)) {
+                    cellScope = scope
                     if (replace) { detailValue = record; render() }
                     else detail("Device · ${device.getString("label")}",record)
                 }
             }
-            if (result == null) "Tracker observations unavailable." else "Tracker observation checked."
+            if (result.isFailure) "Tracker observations unavailable." else "Tracker observation checked."
         }
     }
 
     private fun loadDeviceObservation(device: JSONObject, replace: Boolean = false) {
         val deviceId = device.getString("id")
         val id = android.net.Uri.encode(deviceId)
-        val origin = runCatching { c.gateway.origin }.getOrNull() ?: return
-        val tenant = runCatching { c.gateway.tenant }.getOrNull() ?: return
-        val epoch = fieldEpoch
+        val scope = runCatching { c.gateway.fieldScope(deviceId) }.getOrNull()
+        if (scope == null) {
+            detailValue?.remove("last_cell_position")
+            detailValue?.put("field_access_unavailable",true)
+            cellScope = null
+            render()
+            return
+        }
+        val epoch = ++fieldEpoch
+        val previous = PhysicalPositions.cellSnapshot(detailValue.takeIf { replace },cellScope,scope)
         c.task {
             val registry = JSONObject()
             for (key in listOf("id","label","identity_kind","mode","enabled")) {
@@ -800,21 +836,25 @@ class MainActivity : Activity() {
             }
             val result = runCatching {
                 registry.put("status",c.gateway.read("/v1/devices/$id/status"))
-                registry.put("location",c.gateway.read("/v1/devices/$id/location"))
+                val location = c.gateway.read("/v1/devices/$id/location")
+                check(location.getString("device_id") == deviceId)
+                registry.put("location",location)
+                registry.put("last_cell_position",location.optJSONObject("last_cell_position"))
                 registry.put("history",c.gateway.read("/v1/devices/$id/events?limit=20"))
             }.getOrElse {
-                registry.remove("status"); registry.remove("location"); registry.remove("history")
-                registry.put("field_offline",true)
+                markFieldUnavailable(registry,previous,it)
+                registry
             }
             runOnUiThread {
                 if (sessionStarted && TrackiumCoreAccess.authorized() && epoch == fieldEpoch &&
-                    tab == "Devices" && runCatching { c.gateway.origin == origin && c.gateway.tenant == tenant }.getOrDefault(false) &&
+                    tab == "Devices" && runCatching { c.gateway.fieldScope(deviceId) == scope }.getOrDefault(false) &&
                     (!replace || detailValue?.optString("id") == deviceId)) {
+                    cellScope = scope
                     if (replace) { detailValue=result; render() }
                     else detail("Device · ${device.optString("label")}",result)
                 }
             }
-            if (result.optBoolean("field_offline")) "Tracker observation unavailable." else "Tracker observation checked."
+            if (result.optBoolean("field_offline") || result.optBoolean("field_access_unavailable")) "Tracker observation unavailable." else "Tracker observation checked."
         }
     }
 
