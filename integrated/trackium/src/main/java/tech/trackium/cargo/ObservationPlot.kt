@@ -21,14 +21,16 @@ internal class ObservationPlot(
     private val viewport: Viewport,
     private val planColor: Int,
     private val accent: Int,
-    private val secondary: Int
+    private val secondary: Int,
+    private val cell: PhysicalPositions.Cell? = null
 ) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private fun stop(fix: PhysicalPositions.Fix) = LocalFieldPlan.Stop(fix.latitude,fix.longitude)
     private val latest = latest
+    private val cellStop = cell?.let { LocalFieldPlan.Stop(it.latitude,it.longitude) }
     data class Viewport(var zoom: Float=1f,var x: Float=0f,var y: Float=0f,var fitRoute: Boolean=false)
     private val all = plan + (history + listOfNotNull(latest)).map(::stop) +
-        road?.legs.orEmpty().flatten()
+        road?.legs.orEmpty().flatten() + listOfNotNull(cellStop)
     private val anchorPoints = all.ifEmpty { offline.flatten() }
     private val fitPoints get() = if (viewport.fitRoute && road != null) road.legs.flatten() else anchorPoints
     private val scaleGesture = ScaleGestureDetector(context,object:ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -67,8 +69,11 @@ internal class ObservationPlot(
     private val scale = cos(Math.toRadians(anchor.latitude)).coerceAtLeast(.05)
     private fun x(stop: LocalFieldPlan.Stop) = (((stop.longitude-anchor.longitude+540) % 360)-180) * scale
 
+    internal fun cellRadiusDegrees(): Double = (cell?.accuracy ?: 0.0) / 111195.0
+
     init {
-        contentDescription = "Local plan: ${plan.size} stops. Physical GPS observations: ${history.size} history points. " +
+        contentDescription = (cell?.let { "Unverified Cell/LBS estimate, accuracy radius ${it.accuracy} meters. " } ?: "") +
+            "Local plan: ${plan.size} stops. Physical GPS observations: ${history.size} history points. " +
             if (latest == null) "Last known position unavailable." else
                 "Last known fix ${latest.latitude}, ${latest.longitude} at ${latest.measured}."
     }
@@ -78,10 +83,12 @@ internal class ObservationPlot(
         val density = resources.displayMetrics.density
         val padding = 16 * density
         val points = fitPoints
-        val minX = points.minOf(::x)
-        val maxX = points.maxOf(::x)
-        val minY = points.minOf { it.latitude }
-        val maxY = points.maxOf { it.latitude }
+        val ring = cellRadiusDegrees()
+        val includeRing = cellStop != null && !(viewport.fitRoute && road != null)
+        val minX = points.minOf(::x).let { if (includeRing) minOf(it,x(cellStop!!) - ring) else it }
+        val maxX = points.maxOf(::x).let { if (includeRing) maxOf(it,x(cellStop!!) + ring) else it }
+        val minY = points.minOf { it.latitude }.let { if (includeRing) minOf(it,cellStop!!.latitude - ring) else it }
+        val maxY = points.maxOf { it.latitude }.let { if (includeRing) maxOf(it,cellStop!!.latitude + ring) else it }
         val unit = minOf((width-2*padding).coerceAtLeast(1f)/(maxX-minX).coerceAtLeast(.0003),
             (height-2*padding).coerceAtLeast(1f)/(maxY-minY).coerceAtLeast(.0003))*viewport.zoom
         fun plotX(stop: LocalFieldPlan.Stop) = (width/2 + viewport.x + (x(stop)-(minX+maxX)/2)*unit).toFloat()
@@ -113,5 +120,17 @@ internal class ObservationPlot(
         }
         history.forEach { point(it,secondary,4f,it.buffered) }
         latest?.let { point(it,accent,7f,false) }
+        cellStop?.let {
+            val cx = plotX(it)
+            val cy = plotY(it)
+            paint.color = 0xff3675d3.toInt()
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2*density
+            paint.pathEffect = DashPathEffect(floatArrayOf(5*density,4*density),0f)
+            canvas.drawCircle(cx,cy,(ring*unit).toFloat(),paint)
+            paint.pathEffect = null
+            canvas.drawRect(cx-5*density,cy-5*density,cx+5*density,cy+5*density,paint)
+            paint.style = Paint.Style.FILL
+        }
     }
 }

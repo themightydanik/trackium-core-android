@@ -7,6 +7,49 @@ internal object PhysicalPositions {
     data class Fix(val latitude: Double, val longitude: Double, val measured: Instant,
                    val received: Instant, val buffered: Boolean)
 
+    enum class CellAge { CURRENT, RECENT, HISTORICAL, UNKNOWN }
+
+    data class Cell(val latitude: Double, val longitude: Double, val accuracy: Double,
+                    val measured: Instant?, val received: Instant, val resolved: Instant,
+                    val serverFresh: Boolean) {
+        fun age(now: Instant): CellAge {
+            val time = measured ?: return CellAge.UNKNOWN
+            if (time > now) return CellAge.UNKNOWN
+            if (!serverFresh || time < now.minusSeconds(300)) return CellAge.HISTORICAL
+            return if (time >= now.minusSeconds(60)) CellAge.CURRENT else CellAge.RECENT
+        }
+    }
+
+    fun cell(device: JSONObject): Cell? {
+        if (!isPhysical(device) || disabled(device)) return null
+        val estimate = device.optJSONObject("last_cell_position") ?: return null
+        val point = estimate.optJSONObject("position") ?: return null
+        if (estimate.optString("status") != "resolved" || point.optString("source") != "cell" ||
+            point.optString("trust") != "unverified") return null
+        val lat = (point.opt("latitude") as? Number)?.toDouble() ?: return null
+        val lon = (point.opt("longitude") as? Number)?.toDouble() ?: return null
+        val accuracy = (point.opt("accuracy_m") as? Number)?.toDouble() ?: return null
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0 || (lat == 0.0 && lon == 0.0) ||
+            !accuracy.isFinite() || accuracy <= 0 || accuracy > 20_000_000) return null
+        val received = instant(estimate.optString("received_at")) ?: return null
+        val resolved = instant(estimate.optString("resolved_at")) ?: return null
+        if (resolved < received) return null
+        val measured = instant(estimate.optString("measured_at"))?.takeIf { it <= received }
+        return Cell(lat,lon,accuracy,measured,received,resolved,estimate.opt("fresh") == true)
+    }
+
+    fun cellSnapshot(previous: JSONObject?, previousScope: String?, scope: String): JSONObject? =
+        previous?.takeIf { previousScope == scope && cell(it) != null }?.let { JSONObject(it.toString()) }
+
+    /** A fallback only from the same open, authorized detail; never persists coordinates. */
+    fun retainCell(previous: JSONObject?, failure: Throwable): JSONObject? {
+        val networkFailure = failure is java.net.UnknownHostException || failure is java.net.SocketTimeoutException ||
+            failure is java.net.ConnectException || failure is java.net.NoRouteToHostException
+        if (!networkFailure || previous == null ||
+            cell(previous) == null) return null
+        return previous.optJSONObject("last_cell_position")
+    }
+
     fun isPhysical(device: JSONObject) =
         device.optString("identity_kind") == "physical" || device.optString("mode") == "real"
 
