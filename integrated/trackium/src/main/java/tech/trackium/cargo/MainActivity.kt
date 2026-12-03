@@ -36,6 +36,10 @@ class MainActivity : Activity() {
     private lateinit var shell: LinearLayout
     private var loading: ProgressBar? = null
     private lateinit var content: LinearLayout
+    private val sections = linkedMapOf(
+        "Dashboard" to "Home", "Devices" to "Devices", "Shipments" to "Cargo",
+        "Proofs" to "Evidence", "Settings" to "Settings"
+    )
     private var tab = "Dashboard"
     private var sessionStarted = false
     private var proofPage = 0
@@ -78,7 +82,7 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        tab = state?.getString("tab")?.takeIf { it in listOf("Dashboard", "Shipments", "Devices", "Proofs", "Settings") } ?: "Dashboard"
+        tab = state?.getString("tab")?.takeIf { it in sections } ?: "Dashboard"
         for (key in listOf("Shipments", "Devices")) {
             searches[key] = state?.getString("query.$key") ?: ""
             filters[key] = state?.getString("filter.$key") ?: "All"
@@ -89,7 +93,7 @@ class MainActivity : Activity() {
         proofPage = (state?.getInt("proof.page") ?: 0).coerceAtLeast(0)
         draftGateway = state?.getString("draft.origin")
         draftTenant = state?.getString("draft.tenant")
-        for (key in listOf("Dashboard", "Shipments", "Devices", "Proofs", "Settings")) scrollPositions[key] = state?.getInt("scroll.$key") ?: 0
+        for (key in sections.keys) scrollPositions[key] = state?.getInt("scroll.$key") ?: 0
         render()
     }
 
@@ -98,7 +102,7 @@ class MainActivity : Activity() {
         out.putInt("proof.page",proofPage)
         if(detailValue==null)currentScroll?.let { scrollPositions[tab]=it.scrollY }
         for(key in listOf("Shipments","Devices")) {out.putString("query.$key",searches[key]);out.putString("filter.$key",filters[key])}
-        for(key in listOf("Dashboard","Shipments","Devices","Proofs","Settings"))out.putInt("scroll.$key",scrollPositions[key] ?: 0)
+        for(key in sections.keys)out.putInt("scroll.$key",scrollPositions[key] ?: 0)
         val origin=draftGateway?.takeIf { v -> try { val u=java.net.URI(v);u.rawUserInfo==null && u.rawQuery==null && u.rawFragment==null }catch(_:Exception){false} }
         out.putString("draft.origin",origin);out.putString("draft.tenant",draftTenant?.takeIf { Regex("[0-9a-fA-F-]{0,36}").matches(it) })
         super.onSaveInstanceState(out)
@@ -224,7 +228,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun detail(title: String, value: JSONObject) {
+    internal fun detail(title: String, value: JSONObject) {
         currentScroll?.let { v -> renderedKey?.let { scrollPositions[it]=v.scrollY } }
         currentScroll=null
         roadPreview = null
@@ -235,8 +239,9 @@ class MainActivity : Activity() {
 
     private fun renderDetail(value: JSONObject) {
         if(value.has("partial_observation"))content.addView(label("Partial observation · ${CargoPresentation.value(value,"partial_observation")}",16f,amber,true))
-        button(content,"Back to $tab") { detailTitle=null;detailValue=null;currentScroll=null;render() }
+        button(content,"Back to ${sections.getValue(tab)}") { leaveDetail() }
         if (value.optBoolean("local_field_map") || (tab == "Devices" && PhysicalPositions.isPhysical(value))) {
+            content.addView(label(detailTitle ?: "Field Map",22f,text,true))
             renderFieldMap(value)
             if (value.optBoolean("local_field_map")) return
         }
@@ -257,13 +262,25 @@ class MainActivity : Activity() {
 
     private fun renderFieldMap(value: JSONObject) {
         val standalone = value.optBoolean("local_field_map")
-        val card = box(content,"Field map")
+        val card = box(content,if (standalone) "Local route workspace" else "Field Map")
         val key = fieldKey(value)
+        if (value.optBoolean("field_access_unavailable"))
+            card.addView(label("Authorized observations unavailable. Refresh or check the device grant.",14f,amber))
+        if (value.optBoolean("field_offline"))
+            card.addView(label("Observation source unavailable. Rechecking while this screen is open.",14f,amber))
         val latest = PhysicalPositions.current(value)
         val nativeScopeValid = value.has("official_installation") ||
             (cellScope != null && runCatching { c.gateway.fieldScope(value.optString("id")) == cellScope }.getOrDefault(false))
         if (!nativeScopeValid) value.remove("last_cell_position")
         val cell = PhysicalPositions.cell(value)
+        cell?.let {
+            val age = it.age(java.time.Instant.now())
+            val lastKnown = value.optBoolean("field_offline") ||
+                age in setOf(PhysicalPositions.CellAge.HISTORICAL,PhysicalPositions.CellAge.UNKNOWN)
+            card.addView(label(
+                (if (lastKnown) "Last known" else "Approximate") + " Cell/LBS · unverified",16f,amber,true))
+            card.addView(label("Dashed blue circle · accuracy radius: ${it.accuracy} m · ${age.name.lowercase()} measurement",14f,muted))
+        }
         val history = PhysicalPositions.history(value)
         val plan = key?.let { runCatching { LocalFieldPlan.read(c.secure,it) }.getOrNull() }
         val catalog = key?.let { runCatching { c.secure.read(it+"-road") }.getOrNull() }
@@ -280,32 +297,27 @@ class MainActivity : Activity() {
                 fieldViewport = ObservationPlot.Viewport()
             }
             val plot = ObservationPlot(this,latest,history,plan.orEmpty(),road,offline,fieldViewport,amber,mint,muted,cell)
-            card.addView(plot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,dp(290)))
-            val controls = LinearLayout(this)
-            card.addView(controls)
-            button(controls,"Zoom in") { plot.zoom(1.5f) }
-            button(controls,"Zoom out") { plot.zoom(1/1.5f) }
-            if (road != null) button(controls,"Fit road") { plot.fit(true) }
-            button(controls,"Fit all") { plot.fit(false) }
+            card.addView(plot, LinearLayout.LayoutParams(-1,dp(if (resources.configuration.screenHeightDp < 600) 220 else 290)))
+            fun mapControls(first: String, second: String, action: (Boolean) -> Unit) {
+                val row = LinearLayout(this)
+                card.addView(row)
+                for ((index, title) in listOf(first, second).withIndex()) {
+                    button(row,title) { action(index == 0) }.layoutParams =
+                        LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd = if (index == 0) dp(8) else 0 }
+                }
+            }
+            mapControls("Zoom in","Zoom out") { increase -> plot.zoom(if (increase) 1.5f else 1/1.5f) }
+            if (road != null) mapControls("Fit road","Fit all") { plot.fit(it) }
+            else button(card,"Fit all") { plot.fit(false) }
         }
         card.addView(label(if (offline.isEmpty()) "No offline basemap loaded" else "Offline road linework · OpenStreetMap contributors",12f,muted))
         if (!standalone) {
             card.addView(label(if (latest == null) "No eligible GNSS fix" else
                 "Mint: last known unverified GNSS fix · rings: buffered reports",14f,muted))
             cell?.let {
-                val age = it.age(java.time.Instant.now())
-                val lastKnown = value.optBoolean("field_offline") ||
-                    age in setOf(PhysicalPositions.CellAge.HISTORICAL,PhysicalPositions.CellAge.UNKNOWN)
-                card.addView(label(
-                    (if (lastKnown) "Last known" else "Approximate") + " Cell/LBS · unverified",16f,amber,true))
-                card.addView(label("Dashed blue circle · accuracy radius: ${it.accuracy} m · ${age.name.lowercase()} measurement",14f,muted))
                 card.addView(label("Device measurement (UTC): ${it.measured ?: "Unknown"}\n" +
                     "Gateway receipt (UTC): ${it.received}\nProvider resolution (UTC): ${it.resolved}",14f,muted))
             }
-            if (value.optBoolean("field_access_unavailable"))
-                card.addView(label("Authorized observations unavailable. Refresh or check the device grant.",14f,amber))
-            if (value.optBoolean("field_offline"))
-                card.addView(label("Observation source unavailable. Rechecking while this screen is open.",14f,amber))
             button(card,"Refresh tracker observation") {
                 if (value.has("official_installation")) loadOfficialObservation(value,replace=true)
                 else loadDeviceObservation(value,replace=true)
@@ -554,17 +566,17 @@ class MainActivity : Activity() {
             insets
         }
         shell.requestApplyInsets()
-        shell.addView(label("Trackium Core · Trackium", 20f, text, true))
-        val sections = listOf("Dashboard", "Shipments", "Devices", "Proofs", "Settings")
+        shell.addView(label("Trackium Core", 20f, text, true))
+        val keys = sections.keys.toList()
         val section = Spinner(this).apply {
-            contentDescription = "Trackium section"
+            contentDescription = "Trackium Core workspace"
             minimumHeight = dp(48)
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, sections)
-            setSelection(sections.indexOf(tab))
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, sections.values.toList())
+            setSelection(keys.indexOf(tab))
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
                 override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
-                    if (sections[position] != tab) { fieldEpoch++; cellScope=null; currentScroll?.let { scrollPositions[tab]=it.scrollY };focusId=0;detailTitle=null;detailValue=null;currentScroll=null;tab = sections[position]; render() }
+                    if (keys[position] != tab) selectSection(keys[position])
                 }
             }
         }
@@ -576,7 +588,6 @@ class MainActivity : Activity() {
         scroll.isSaveEnabled = false
         content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         // Status text scales and scrolls with content instead of squeezing navigation at 200%.
-        content.addView(label(c.coreState, 12f, muted))
         content.addView(label(c.message, 14f, if (c.data == null) amber else muted).apply {accessibilityLiveRegion=android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE})
         scroll.addView(content)
         shell.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -595,10 +606,35 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun clearDetail() {
+        fieldEpoch++
+        cellScope = null
+        fieldDialog?.dismiss()
+        fieldViewportKey = ""
+        roadPreview = null
+        detailValue = null
+        detailTitle = null
+        currentScroll = null
+        focusId = 0
+    }
+
+    private fun leaveDetail() {
+        clearDetail()
+        render()
+    }
+
+    private fun selectSection(next: String) {
+        if (detailValue == null) currentScroll?.let { scrollPositions[tab] = it.scrollY }
+        clearDetail()
+        tab = next
+        render()
+    }
+
     @Deprecated("Uses the existing Activity back stack")
     override fun onBackPressed() {
-        if(detailValue!=null){fieldEpoch++;cellScope=null;detailValue=null;detailTitle=null;currentScroll=null;render()}
-        else if (tab != "Dashboard") { currentScroll=null;tab = "Dashboard";focusId=0;render() } else super.onBackPressed()
+        if (detailValue != null) leaveDetail()
+        else if (tab != "Dashboard") selectSection("Dashboard")
+        else super.onBackPressed()
     }
 
     private fun freshness(parent: LinearLayout) {
@@ -620,6 +656,21 @@ class MainActivity : Activity() {
     private fun secureReady() = c.secure.config().has("session")
 
     private fun dashboard() {
+        val node = box(content,"Embedded Minima")
+        node.addView(label(c.coreState,16f))
+        node.addView(label("Peer count and block height are node observations. Check synchronization in the embedded Core.",14f,muted))
+        button(node,"Observe embedded node") { c.connectCore() }
+        button(node,"Observe Core wallet & synchronization",c.core != null) { c.walletOverview() }
+        c.wallet?.let { wallet ->
+            node.addView(label("Core ${CargoPresentation.value(wallet,"version")} · ${CargoPresentation.value(wallet,"peers")} peers · height ${CargoPresentation.value(wallet,"block")}",14f))
+            button(node,"Inspect Core-reported wallet balance") { detail("Core wallet observation",wallet) }
+        }
+        button(node,"Return to embedded Core") { finish() }
+
+        val workspace = box(content,"Operational workspace")
+        button(workspace,"Open Devices") { selectSection("Devices") }
+        button(workspace,"Open local Field Map") { detail("Field Map",JSONObject().put("local_field_map",true)) }
+
         val profile=c.secure.config()
         val connection=box(content,"Gateway workspace")
         connection.addView(label(CargoPresentation.session(profile,c.data!=null,c.updated),18f,if(c.data!=null)mint else amber,true))
@@ -636,15 +687,6 @@ class MainActivity : Activity() {
             if(records.isEmpty())recent.addView(label("No proof events in the loaded snapshot.",14f,muted))
             for(proof in records){val event=proof.optJSONObject("commitment");recent.addView(label("${CargoPresentation.value(event,"event_type")} · ${CargoPresentation.proofState(proof)}",14f));recent.addView(label("Trust · ${CargoPresentation.value(event,"source_trust")}\n${CargoPresentation.value(proof,"last_checked_at")}",12f,muted))}
         }
-        val safety=box(content,"Core & evidence")
-        safety.addView(label("Chain inclusion verifies recorded bytes, not physical sensor authenticity. Connected peers do not establish full synchronization.",14f,muted))
-        button(safety,"Observe embedded node") { c.connectCore() }
-        button(safety,"Observe Core wallet & synchronization",c.core!=null){c.walletOverview()}
-        c.wallet?.let { wallet ->
-            safety.addView(label("Core ${CargoPresentation.value(wallet,"version")} · ${CargoPresentation.value(wallet,"peers")} peers · height ${CargoPresentation.value(wallet,"block")}",14f))
-            button(safety,"Inspect Core-reported wallet balance"){detail("Core wallet observation",wallet)}
-        }
-        button(safety,"Return to Core"){finish()}
     }
 
     private fun browser(kind: String, array: JSONArray?, populate: (LinearLayout,JSONObject)->Unit) {
@@ -713,13 +755,13 @@ class MainActivity : Activity() {
         for (device in CargoPresentation.records(officialDevices)) {
             val card = box(content,device.getString("label"))
             card.addView(label(device.getString("serial"),14f,muted))
-            button(card,"Open device observation") { loadOfficialObservation(device) }
+            button(card,"Open Field Map and observations") { loadOfficialObservation(device) }
         }
         browser("Devices",c.data?.optJSONArray("devices")) { parent,d ->
             val card=box(parent,d.optString("label").ifBlank{"Device"})
             card.addView(label("${CargoPresentation.value(d,"identity_kind")} · ${CargoPresentation.value(d,"mode")}",16f,mint,true))
             card.addView(label(CargoPresentation.value(d,"id"),12f,muted))
-            button(card,"Open device observation"){ loadDeviceObservation(d) }
+            button(card,"Open Field Map and observations"){ loadDeviceObservation(d) }
         }
     }
 
