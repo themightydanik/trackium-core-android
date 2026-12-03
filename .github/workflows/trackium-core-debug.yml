@@ -126,7 +126,7 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -avd CoreReview -no-window -no-audio -no-snapshot \
             -gpu swiftshader_indirect -no-metrics > "$RUNNER_TEMP/core-emulator.log" 2>&1 &
           emulator_pid=$!
-          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -80 "$RUNNER_TEMP/core-emulator.log"; fi; kill "$emulator_pid" "$gateway_pid" 2>/dev/null || true; docker stop core-gateway-postgres >/dev/null || true' EXIT
+          trap 'status=$?; if [ "$status" -ne 0 ]; then adb logcat -d -b crash -t 100 || true; tail -30 "$RUNNER_TEMP/core-emulator.log"; fi; kill "$emulator_pid" "$gateway_pid" 2>/dev/null || true; docker stop core-gateway-postgres >/dev/null || true' EXIT
           timeout 90 adb wait-for-device
           timeout 180 sh -ec 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
           adb shell cmd connectivity airplane-mode enable
