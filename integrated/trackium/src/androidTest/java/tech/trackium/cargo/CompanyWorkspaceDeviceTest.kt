@@ -10,6 +10,14 @@ import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeWriter
 import java.io.File
 import java.security.KeyFactory
 import java.security.Signature
@@ -56,8 +64,12 @@ class CompanyWorkspaceDeviceTest {
             captureWorkspace(controller,"light-disconnected")
             val qr = """{"type":"trackium-core-company","version":2,"origin":"${OfficialDeviceAccess.origin}","invitation":"$invitation"}"""
             assertTrue(runCatching { gateway.inspect(qr.replace("production","untrusted")) }.isFailure)
-            val offer = gateway.inspect(qr)
+            val modules = QRCodeWriter().encode(qr,BarcodeFormat.QR_CODE,480,480)
+            val pixels = IntArray(480 * 480) { if (modules[it % 480,it / 480]) 0xff000000.toInt() else -1 }
+            val decoded = MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(480,480,pixels)))).text
+            val offer = gateway.inspect(decoded)
             assertEquals("Northline Logistics", offer.name)
+            captureScanner()
             gateway.register(offer)
             captureWorkspace(controller,"light-pending", "Company")
             assertEquals(409, (runCatching { gateway.claim(offer) }.exceptionOrNull() as CompanyFailure).status)
@@ -75,6 +87,8 @@ class CompanyWorkspaceDeviceTest {
             captureWorkspace(controller,"light-connected")
             captureWorkspace(controller,"light-shipments","Shipments")
             captureWorkspace(controller,"light-shipment","Shipment",ship)
+            captureWorkspace(controller,"light-routes-checkpoints","Shipment",ship, visibleHeading = "Road routes")
+            captureWorkspace(controller,"light-operations","Shipment",ship, visibleHeading = "Operational reports")
             captureWorkspace(controller,"light-fleet","Fleet",ship)
             captureWorkspace(controller,"light-devices","Devices")
             captureWorkspace(controller,"light-device","Device", device = tracker)
@@ -101,12 +115,44 @@ class CompanyWorkspaceDeviceTest {
         }
     }
 
-    private fun captureWorkspace(controller: AppController, filename: String, page: String = "Home",
-        shipment: String? = null, device: String? = null) {
+    private fun captureScanner() {
+        instrument.uiAutomation.grantRuntimePermission(app.packageName,android.Manifest.permission.CAMERA)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            // Let the Activity's local status observer finish before mounting the
-            // mock-backed workspace into the actual Android view hierarchy.
-            SystemClock.sleep(500)
+            scenario.onActivity { activity ->
+                com.google.zxing.integration.android.IntentIntegrator(activity).apply {
+                    setRequestCode(CompanyWorkspace.SCAN_REQUEST)
+                    setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+                    setPrompt("Scan a Trackium company invitation")
+                    setBeepEnabled(false)
+                    initiateScan()
+                }
+            }
+            val deadline = SystemClock.elapsedRealtime() + 5000
+            var scanner: android.app.Activity? = null
+            do {
+                instrument.runOnMainSync {
+                    scanner = ActivityLifecycleMonitorRegistry.getInstance()
+                        .getActivitiesInStage(Stage.RESUMED)
+                        .firstOrNull { it is com.journeyapps.barcodescanner.CaptureActivity }
+                }
+                if (scanner == null) SystemClock.sleep(100)
+            } while (scanner == null && SystemClock.elapsedRealtime() < deadline)
+            val capture = requireNotNull(scanner) { "QR scanner did not open" }
+            val dir = File(app.getExternalFilesDir(null),"core-review").apply { mkdirs() }
+            val image = requireNotNull(instrument.uiAutomation.takeScreenshot())
+            File(dir,"light-qr-scanner.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG,100,it) }
+            image.recycle()
+            instrument.runOnMainSync { capture.finish() }
+            instrument.waitForIdleSync()
+        }
+    }
+
+    private fun captureWorkspace(controller: AppController, filename: String, page: String = "Home",
+        shipment: String? = null, device: String? = null, visibleHeading: String? = null) {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val settle = SystemClock.elapsedRealtime() + 5000
+            while (controller.busy.get() && SystemClock.elapsedRealtime() < settle) SystemClock.sleep(50)
+            instrument.waitForIdleSync()
             lateinit var workspace: CompanyWorkspace
             scenario.onActivity { activity ->
                 workspace = CompanyWorkspace(activity,controller) {}
@@ -136,6 +182,13 @@ class CompanyWorkspaceDeviceTest {
                 if (page == "Shipment") assertTrue(data.any { it == "Operational reports" })
                 if (page == "Device") assertTrue(data.any { it == "Position observations" })
                 if (page == "Fleet") assertTrue(data.any { it.contains("Calculated road route") })
+                if (visibleHeading != null) {
+                    val heading = descend(root).filterIsInstance<TextView>().first { it.text.toString() == visibleHeading }
+                    val scroll = descend(root).filterIsInstance<android.widget.ScrollView>().first()
+                    val rect = android.graphics.Rect(0,0,heading.width,heading.height)
+                    scroll.offsetDescendantRectToMyCoords(heading,rect)
+                    scroll.scrollTo(0,rect.top + scroll.scrollY)
+                }
                 val image = Bitmap.createBitmap(root.width,root.height,Bitmap.Config.ARGB_8888)
                 root.draw(Canvas(image))
                 val dir = File(activity.getExternalFilesDir(null),"core-review").apply { mkdirs() }
@@ -144,6 +197,11 @@ class CompanyWorkspaceDeviceTest {
                 workspace.pause()
             }
         }
+    }
+
+    private fun descend(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) for (i in 0 until view.childCount) yieldAll(descend(view.getChildAt(i)))
     }
 
     private fun labels(view: View): List<String> = when (view) {
@@ -192,7 +250,7 @@ class CompanyWorkspaceDeviceTest {
                 val target = path + (req.url.encodedQuery?.let { "?$it" } ?: "")
                 verify(req.header("X-Trackium-Core-Key")!!,req.header("X-Trackium-Core-Signature")!!,
                     "request",req.header("X-Trackium-Core-Nonce")!!,req.header("X-Trackium-Core-Time")!!.toLong(),
-                    CompanyProtocol.requestPayload(id,tenant,session,req.method,target,body))
+                    listOf(id,tenant,hash(session.toByteArray()),req.method,target,hash(body)).joinToString("\n"))
                 if (denied || revoked) JSONObject().also { status = 401 }
                 else if (req.method == "DELETE" && path == "/v1/session") {
                     assertEquals(0,body.size)
@@ -211,12 +269,14 @@ class CompanyWorkspaceDeviceTest {
             .body(result.toString().toResponseBody()).build()
     }.build()
 
+    private fun hash(value: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(value)
+        .joinToString("") { "%02x".format(it) }
+
     private fun verify(key: String, signature: String, operation: String, nonce: String, at: Long, payload: String) {
         assertTrue("Each HTTP attempt uses a unique nonce",synchronized(nonces) { nonces.add(nonce) })
         val decoder = Base64.getUrlDecoder()
         val publicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decoder.decode(key)))
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload.toByteArray())
-            .joinToString("") { "%02x".format(it) }
+        val digest = hash(payload.toByteArray())
         val signed = listOf("trackium-core-device-v1","trackium:core-company:v2:" + OfficialDeviceAccess.origin,
             operation,nonce,at.toString(),digest).joinToString("\n").toByteArray()
         assertTrue(Signature.getInstance("SHA256withECDSA").run {

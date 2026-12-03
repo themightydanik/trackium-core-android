@@ -170,7 +170,7 @@ internal class CompanyGateway(
             val result = pairing("renew", binding)
             storeSession(binding.put("name", saved.getString("name")), result)
         } catch (e: CompanyFailure) {
-            if (e.status == 401) clear()
+            if (e.status in setOf(401,404)) clear()
             throw e
         }
     }
@@ -182,6 +182,7 @@ internal class CompanyGateway(
         val session = if (saved.getLong("expires") <= System.currentTimeMillis()) renew(saved) else saved
         return try { signed(session, path, method, body) }
         catch (e: CompanyFailure) {
+            if (path == "/v1/session" && e.status == 404) clear()
             if (e.status != 401) throw e
             signed(renew(session), path, method, body)
         }
@@ -193,7 +194,7 @@ internal class CompanyGateway(
             try {
                 check(call("/v1/session", "DELETE").getBoolean("revoked"))
             } catch (e: CompanyFailure) {
-                if (e.status != 401 || connected()) throw e
+                if (e.status !in setOf(401,404) || connected()) throw e
             }
         }
         clear()

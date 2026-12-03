@@ -226,7 +226,7 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
         }
     }
 
-    private fun assignments(parent: LinearLayout, path: String) = with(ui) {
+    private fun assignments(parent: LinearLayout, path: String): Unit = with(ui) {
         val result = data("$path/assignments") ?: return
         val pane = card(parent,"Field assignments")
         for (assignment in records(result,"assignments")) {
@@ -400,6 +400,26 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
         data("/v1/proof-publisher")?.let {
             val card = card(parent,"Publication")
             label(card,if (it.optBoolean("enabled")) "Gateway publication is configured." else "Gateway publication is unavailable.")
+            val publisher = it.optJSONObject("policy")
+            if (it.optBoolean("enabled") && publisher?.optString("publisher_kind") == "server") {
+                val id = path.substringAfterLast('/')
+                for (event in records(it,"pending_events").filter { event -> event.optString("shipment_id") == id }) {
+                    val eventId = CompanyProtocol.id(event.getString("id"))
+                    val description = event.optString("event_type").replace('_',' ') + " · " + event.optString("event_time")
+                    action(card,"Review publication · $description",canWrite()) {
+                        form("Approve Mainnet publication","Approve event") { fields ->
+                            label(fields,"$description · ${event.optString("source_trust")}")
+                            label(fields,"The configured Gateway publisher may submit this event to Minima Mainnet. Type PUBLISH MAINNET to approve only this event.")
+                            val confirmation = input(fields,"Mainnet confirmation")
+                            ({
+                                require(confirmation.text.toString() == "PUBLISH MAINNET") { "Enter the confirmation exactly as shown." }
+                                mutate("/v1/proof-publisher/events/$eventId/approve","POST",
+                                    JSONObject().put("confirmation","PUBLISH MAINNET $eventId"))
+                            })
+                        }
+                    }
+                }
+            }
             action(card,"Check publisher readiness",canWrite()) {
                 mutate("/v1/proof-publisher/preflight","POST",JSONObject()) { result ->
                     form("Publisher readiness","Done") { fields ->

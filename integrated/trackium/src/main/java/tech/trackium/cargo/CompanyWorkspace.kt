@@ -153,12 +153,14 @@ internal class CompanyWorkspace(
         if (grant != id) {
             if (grant.isNotEmpty()) {
                 cache.clear()
+                retry = null
+                error = ""
+                positions.clear()
                 shipmentId = null
                 deviceId = null
                 search = ""
                 shipmentCursor = null
                 deviceCursor = null
-                positions.clear()
             }
             grant = id
         }
@@ -167,6 +169,8 @@ internal class CompanyWorkspace(
     private fun shipList() = "/v1/shipments?limit=30" + (shipmentCursor?.let { "&cursor=$it" } ?: "") +
         if (status == "Archived") "&view=archived" else ""
     private fun deviceList() = "/v1/devices?limit=30" + (deviceCursor?.let { "&cursor=$it" } ?: "")
+    private fun recentEvents(item: JSONObject) = "/v1/shipments/" + CompanyProtocol.id(item.getString("id")) +
+        "/events?limit=5&after=" + (item.optLong("event_sequence") - 5).coerceAtLeast(0)
     private fun shipPath() = shipmentId?.let { "/v1/shipments/$it" }
     private fun devicePath() = deviceId?.let { "/v1/devices/$it" }
 
@@ -190,7 +194,16 @@ internal class CompanyWorkspace(
             }
             get("/v1/session")
             when (selectedPage) {
-                "Home", "Shipments" -> get(ships)
+                "Home" -> {
+                    val shipments = records(get(ships),"shipments")
+                    val latest = shipments.sortedByDescending { it.optString("updated_at") }
+                    for (item in latest.take(3)) {
+                        val path = "/v1/shipments/" + CompanyProtocol.id(item.getString("id"))
+                        get(recentEvents(item),true)
+                        if (item.optString("status") == "active") get("$path/completion",true)
+                    }
+                }
+                "Shipments" -> get(ships)
                 "Devices" -> get(devices)
             }
             if (selectedPage in listOf("Fleet","Activity","Evidence")) get(ships)
@@ -476,6 +489,14 @@ internal class CompanyWorkspace(
                 "${rows.count { it.optBoolean("temperature_violation") || it.optBoolean("route_violation") }} flagged in this shipment page")
             for (row in rows.filter { it.optBoolean("temperature_violation") || it.optBoolean("route_violation") }.take(3))
                 action(overview,row.optString("name")) { shipment(row.getString("id")) }
+            for (item in rows.sortedByDescending { it.optString("updated_at") }.take(3)) {
+                val path = "/v1/shipments/" + CompanyProtocol.id(item.getString("id"))
+                val openConditions = records(data("$path/completion"),"unmet_conditions")
+                if (openConditions.isNotEmpty()) label(overview,"${item.optString("name")} · ${openConditions.size} outstanding completion checks")
+                records(data(recentEvents(item)),"events").lastOrNull()?.let {
+                    label(overview,"${item.optString("name")} · ${it.optString("event_type").replace('_',' ')} · ${it.optString("event_time")}")
+                }
+            }
             action(overview,"Create shipment",canWrite()) { workflows.shipmentForm(null,null) }
             action(overview,"Open Fleet") { open("Fleet") }
             action(overview,"Find shipment") { open("Shipments") }
@@ -506,6 +527,8 @@ internal class CompanyWorkspace(
             }
             pending != null -> {
                 label(state,"Waiting for company approval")
+            if (pending.expires > System.currentTimeMillis()) label(state,"Invitation expires at " +
+                java.text.DateFormat.getTimeInstance().format(java.util.Date(pending.expires)))
                 label(state,"Ask the company owner to compare this fingerprint.")
                 label(state,runCatching(api::fingerprint).getOrDefault("Fingerprint unavailable"))
                 action(state,"Check approval",!busy) { claim(pending) }

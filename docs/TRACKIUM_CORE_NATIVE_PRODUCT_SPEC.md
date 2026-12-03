@@ -73,8 +73,11 @@ wallet views keep the host's secure-window policy.
 The Android instrumentation exercises Keystore-backed pairing signatures, claim
 before and after simulated owner approval, secure restart, renewal, signed writes,
 revocation and explicit disconnection. The company workspace loses access when
-a renewal is rejected. The mock supplies data for the screenshot stages and
-does not establish production Gateway or physical tracker acceptance.
+a renewal is rejected. The mock supplies data for the screenshot stages. A separate emulator scenario
+uses the pinned merged Gateway and a disposable PostgreSQL instance to exercise
+owner approval, signed creation and editing, readback, renewal and disconnect.
+It uses adb reverse for the test transport. Production certificate validation,
+physical scans and tracker measurements require separate acceptance.
 
 The current Gateway contract omits the company roster from installation
 credentials. Core displays and revokes existing field assignments. Selecting a
