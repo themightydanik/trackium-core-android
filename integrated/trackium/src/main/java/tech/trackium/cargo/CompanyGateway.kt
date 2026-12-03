@@ -191,7 +191,12 @@ internal class CompanyGateway(
         catch (e: CompanyFailure) {
             if (path == "/v1/session" && e.status == 404) clear()
             if (e.status != 401) throw e
-            signed(renew(session), path, method, body)
+            val renewed = renew(session)
+            try { signed(renewed, path, method, body) }
+            catch (retry: CompanyFailure) {
+                if (retry.status == 401) clear()
+                throw retry
+            }
         }
     }
 

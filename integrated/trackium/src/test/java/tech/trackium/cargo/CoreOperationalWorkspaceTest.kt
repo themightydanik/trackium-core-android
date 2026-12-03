@@ -54,6 +54,28 @@ class CoreOperationalWorkspaceTest {
         File(directory, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun workspaceDestinationSurvivesRecreationAndBackReturnsHome() {
+        TrackiumCoreAccess.install { true }
+        val first = Robolectric.buildActivity(MainActivity::class.java).create()
+        val state = android.os.Bundle()
+        try {
+            press(first.get(),"Fleet")
+            assertTrue(labels(first.get()).contains("Connect a company to open this workspace."))
+            first.saveInstanceState(state)
+        } finally {
+            first.destroy()
+        }
+        val restored = Robolectric.buildActivity(MainActivity::class.java).create(state)
+        try {
+            assertTrue(labels(restored.get()).contains("Connect a company to open this workspace."))
+            @Suppress("DEPRECATION")
+            restored.get().onBackPressed()
+            assertTrue(labels(restored.get()).contains("Standalone Core"))
+        } finally {
+            restored.destroy()
+        }
+    }
+
     @Test fun nativeHomeDeviceNavigationAndBackUseTheSameDetailBoundary() {
         // Authorize only the in-process view fixture. OnResume is deliberately
         // omitted so this test does not start an embedded node or read a Gateway.

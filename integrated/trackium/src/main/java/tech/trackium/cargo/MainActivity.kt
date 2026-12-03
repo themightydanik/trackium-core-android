@@ -86,6 +86,11 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+                if (!backWithinWorkspace()) finishAfterTransition()
+            }
+        }
         tab = state?.getString("tab")?.takeIf { it in sections } ?: "Dashboard"
         for (key in listOf("Shipments", "Devices")) {
             searches[key] = state?.getString("query.$key") ?: ""
@@ -651,17 +656,20 @@ class MainActivity : Activity() {
         render()
     }
 
-    @Deprecated("Uses the existing Activity back stack")
-    override fun onBackPressed() {
-        if (!localWorkspace && companyWorkspace.back()) return
-        if (localWorkspace && detailValue == null && tab == "Dashboard") {
-            localWorkspace = false
-            companyWorkspace.resume()
-            return
-        }
+    private fun backWithinWorkspace(): Boolean {
+        if (!localWorkspace) return companyWorkspace.back()
         if (detailValue != null) leaveDetail()
         else if (tab != "Dashboard") selectSection("Dashboard")
-        else super.onBackPressed()
+        else {
+            localWorkspace = false
+            companyWorkspace.resume()
+        }
+        return true
+    }
+
+    @Deprecated("Back fallback for Android 12 and earlier")
+    override fun onBackPressed() {
+        if (!backWithinWorkspace()) super.onBackPressed()
     }
 
     private fun freshness(parent: LinearLayout) {
