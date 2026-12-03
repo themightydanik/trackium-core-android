@@ -61,6 +61,9 @@ class CoreOperationalWorkspaceTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         try {
             val activity = controller.get()
+            assertTrue("Standalone Core" in labels(activity))
+            press(activity, "Settings")
+            press(activity, "Tracker activation, field maps and advanced diagnostics")
             val spinner = hierarchy(root(activity)).filterIsInstance<Spinner>().first()
             assertEquals(listOf("Home", "Devices", "Cargo", "Evidence", "Settings"),
                 (0 until spinner.count).map { spinner.getItemAtPosition(it) })

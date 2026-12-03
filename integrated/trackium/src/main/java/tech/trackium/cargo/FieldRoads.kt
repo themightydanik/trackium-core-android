@@ -158,7 +158,7 @@ internal object FieldRoads {
     }
 
     fun fromGateway(response: JSONObject, stops: List<LocalFieldPlan.Stop>): Road {
-        require(response.getString("profile") == "auto")
+        require(response.getString("profile") in setOf("auto","truck"))
         val graph = response.getJSONObject("graph")
         val route = response.getJSONObject("route")
         require(route.getString("geometry_format") == "polyline6")

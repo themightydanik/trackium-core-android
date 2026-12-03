@@ -31,7 +31,7 @@ internal object OfficialDeviceAccess {
     }
 
     @Synchronized
-    private fun key(): KeyStore.PrivateKeyEntry {
+    internal fun key(): KeyStore.PrivateKeyEntry {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         if (!store.containsAlias(alias)) {
             val spec = KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_SIGN)

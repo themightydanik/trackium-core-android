@@ -61,3 +61,29 @@ Validate signing and strict QR parsing in JVM tests, verify the owner-approved p
 against a disposable Gateway, and exercise native screens, Back, rotation, offline,
 relaunch and theme on Android. Record emulator, Gateway fixture and physical-device
 results separately. Physical tracker and release acceptance remain explicit gates.
+
+## Review builds and evidence
+
+Run `scripts/ci-debug.sh` with the existing pinned Android SDK and JDK setup.
+The PR workflow uploads the debug review APK and, after the native instrumentation
+job, `trackium-core-native-screenshots-<run-id>`. The view images are drawn from
+the Android emulator with disposable mocked company records. Live location and
+wallet views keep the host's secure-window policy.
+
+The Android instrumentation exercises Keystore-backed pairing signatures, claim
+before and after simulated owner approval, secure restart, renewal, signed writes,
+revocation and explicit disconnection. The company workspace loses access when
+a renewal is rejected. The mock supplies data for the screenshot stages and
+does not establish production Gateway or physical tracker acceptance.
+
+The current Gateway contract omits the company roster from installation
+credentials. Core displays and revokes existing field assignments. Selecting a
+recipient for a new assignment remains in the web workspace until Gateway has
+an authorized directory with display labels. The host's existing local proof
+export and test evidence are available. Live local wallet signing remains
+disabled by the established host capability gate.
+
+Offline company snapshots are bounded in-memory and never persisted. Closing
+the process clears them. The encrypted connection can resume on relaunch.
+A request interrupted without its response must be reconciled through the
+existing idempotency key or a fresh server read. There is no offline write queue.

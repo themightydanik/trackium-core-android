@@ -33,6 +33,10 @@ class MainActivity : Activity() {
     private val c: AppController
         get() = TrackiumRuntime.get(application)
 
+    private var localWorkspace = false
+    private var pendingCompanyScan: String? = null
+    private val companyWorkspace by lazy { CompanyWorkspace(this, c) { localWorkspace = true; render() } }
+
     private lateinit var shell: LinearLayout
     private var loading: ProgressBar? = null
     private lateinit var content: LinearLayout
@@ -89,7 +93,9 @@ class MainActivity : Activity() {
         }
         pendingDeviceScan = intent.getStringExtra(CoreConnectionActivity.CONNECTION_LINK)
         intent.removeExtra(CoreConnectionActivity.CONNECTION_LINK)
+        localWorkspace = state?.getBoolean("local.workspace") == true || pendingDeviceScan != null
         if (pendingDeviceScan != null) tab = "Devices"
+        if (!localWorkspace) companyWorkspace.restore(state)
         proofPage = (state?.getInt("proof.page") ?: 0).coerceAtLeast(0)
         draftGateway = state?.getString("draft.origin")
         draftTenant = state?.getString("draft.tenant")
@@ -98,6 +104,8 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(out: Bundle) {
+        out.putBoolean("local.workspace", localWorkspace)
+        if (!localWorkspace) companyWorkspace.save(out)
         out.putString("tab", tab)
         out.putInt("proof.page",proofPage)
         if(detailValue==null)currentScroll?.let { scrollPositions[tab]=it.scrollY }
@@ -128,6 +136,11 @@ class MainActivity : Activity() {
             } else render()
         }
         render()
+        if (!localWorkspace) {
+            companyWorkspace.resume()
+            pendingCompanyScan?.let(companyWorkspace::scanned)
+            pendingCompanyScan = null
+        }
         val scan = pendingDeviceScan
         pendingDeviceScan = null
         if (scan != null) confirmOfficialDevice(scan)
@@ -135,6 +148,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        if (!localWorkspace) companyWorkspace.pause()
         fieldHandler.removeCallbacks(fieldPoll)
         fieldEpoch++
         cellScope = null
@@ -443,6 +457,13 @@ class MainActivity : Activity() {
     @Deprecated("Uses the existing native Activity callback for the document picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == CompanyWorkspace.SCAN_REQUEST) {
+            val value = com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(resultCode,data)?.contents
+            if (TrackiumCoreAccess.authorized() && value != null) {
+                if (sessionStarted) companyWorkspace.scanned(value) else pendingCompanyScan = value
+            }
+            return
+        }
         val scan = com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(requestCode,resultCode,data)
         if (scan != null) {
             if (TrackiumCoreAccess.authorized()) {
@@ -528,7 +549,7 @@ class MainActivity : Activity() {
             return
         }
         try {
-            renderSafe()
+            if (localWorkspace) renderSafe() else companyWorkspace.render()
         } catch (_: Exception) {
             c.lifecycle(false)
             setContentView(
@@ -632,6 +653,12 @@ class MainActivity : Activity() {
 
     @Deprecated("Uses the existing Activity back stack")
     override fun onBackPressed() {
+        if (!localWorkspace && companyWorkspace.back()) return
+        if (localWorkspace && detailValue == null && tab == "Dashboard") {
+            localWorkspace = false
+            companyWorkspace.resume()
+            return
+        }
         if (detailValue != null) leaveDetail()
         else if (tab != "Dashboard") selectSection("Dashboard")
         else super.onBackPressed()
@@ -1009,7 +1036,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun share(value: JSONObject) {
+    internal fun share(value: JSONObject) {
         val id = "trackium-proof-${System.currentTimeMillis()}.json"
         val file = java.io.File(cacheDir, id)
         file.writeText(value.toString(2))
@@ -1079,6 +1106,10 @@ class MainActivity : Activity() {
     private fun textColor() = text
 
     private fun settings() {
+        button(content,"Company workspace") {
+            localWorkspace = false
+            companyWorkspace.resume()
+        }
         button(content,"Open independent field map") {
             detail("Field map",JSONObject().put("local_field_map",true))
         }
