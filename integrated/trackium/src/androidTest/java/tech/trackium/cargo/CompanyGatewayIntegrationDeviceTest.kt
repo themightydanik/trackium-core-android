@@ -9,6 +9,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
+import java.time.Instant
 import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
@@ -42,15 +44,33 @@ class CompanyGatewayIntegrationDeviceTest {
         assertEquals("owner",client.call("/v1/session").getString("role"))
 
         val device = client.call("/v1/account/device","POST",JSONObject().put("label","Android test tracker"))
-        val route = JSONArray(listOf(JSONObject().put("name","Depot").put("latitude",50).put("longitude",30),
-            JSONObject().put("name","Terminal").put("latitude",51).put("longitude",30)))
+        val stops = listOf(JSONObject().put("latitude",0).put("longitude",0),
+            JSONObject().put("latitude",0).put("longitude",0.001))
+        val route = JSONArray(stops.mapIndexed { index, point -> JSONObject(point.toString()).put("name","Stop ${index + 1}") })
         val shipment = client.call("/v1/shipments","POST",JSONObject().put("name","Android fixture shipment")
             .put("device_id",device.getString("id")).put("route",route).put("conditions",
                 JSONObject().put("temperature_min_c",0).put("temperature_max_c",8)))
         val path = "/v1/shipments/" + shipment.getString("id")
         client.call(path,"PATCH",JSONObject().put("name","Edited by Android")
             .put("expected_sequence",shipment.getString("event_sequence")))
-        assertEquals("Edited by Android",client.call(path).getString("name"))
+        val details = client.call(path)
+        assertEquals("Edited by Android",details.getString("name"))
+        val calculation = CompanyProtocol.calculation(stops,"auto")
+        assertEquals("polyline6",client.call("/v1/routes/calculate","POST",calculation).getJSONObject("route").getString("geometry_format"))
+        val revisions = "$path/road-routes"
+        val proposal = client.call(revisions,"POST",JSONObject().put("expected_generation",0)
+            .put("request_id",UUID.randomUUID().toString()).put("calculation",calculation))
+        val revision = proposal.getJSONObject("revision").getString("id")
+        client.call("$revisions/$revision/approve","POST",JSONObject().put("expected_generation",1))
+        client.call("$revisions/$revision/activate","POST",JSONObject().put("expected_generation",2))
+        assertEquals(revision,client.call("$revisions/active").getString("active_revision_id"))
+        client.call("$path/transitions","POST",JSONObject().put("status","active"))
+        val occurred = java.time.format.DateTimeFormatterBuilder().appendInstant(3).toFormatter().format(Instant.now())
+        val arrival = client.call("$path/operations","POST",JSONObject().put("kind","arrival")
+            .put("request_id",UUID.randomUUID().toString()).put("expected_version",0).put("occurred_at",occurred)
+            .put("reason","checkpoint_activity").put("checkpoint_id",details.getJSONArray("checkpoints").getJSONObject(0).getString("id")))
+        assertEquals("MANUAL_USER",arrival.getJSONObject("event").getString("source"))
+        assertEquals("arrival",client.call("$path/operations").getJSONArray("events").getJSONObject(0).getString("kind"))
 
         val secure = SecureStore(context)
         secure.write("company-connection",client.state().put("expires",1L))

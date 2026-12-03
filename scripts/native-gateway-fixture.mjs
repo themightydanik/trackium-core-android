@@ -11,7 +11,22 @@ const cleanup = [];
 const { coreCompanyFixture } = await import(pathToFileURL(resolve(gatewayPath,
   'services/gateway/test/helpers/core-company-fixture.js')));
 const origin = 'https://trackium-gateway-production.up.railway.app';
-const fixture = await coreCompanyFixture({after: handler => cleanup.push(handler)}, origin);
+const graph = '1'.repeat(64);
+const summary = {length:0.11,time:20};
+const router = createServer((req,res) => {
+  req.resume();
+  const trip = {status:0,units:'kilometers',summary,legs:[{shape:'???o}@',summary,maneuvers:[
+    {type:1,travel_mode:'drive',travel_type:'car',instruction:'Continue',length:0.11,time:20,
+      begin_shape_index:0,end_shape_index:1}]}]};
+  res.writeHead(200,{'content-type':'application/json','x-trackium-graph-id':graph,
+    'x-trackium-engine-version':'3.6.3','x-trackium-osm-snapshot':'2026-01-01'})
+    .end(JSON.stringify(req.url === '/status' ? {version:'3.6.3',has_tiles:true} : {trip}));
+});
+await new Promise(resolve => router.listen(0,'127.0.0.1',resolve));
+cleanup.push(() => new Promise(resolve => router.close(resolve)));
+const fixture = await coreCompanyFixture({after: handler => cleanup.push(handler)}, origin,{
+  ROUTING_VALHALLA_ORIGIN:'http://127.0.0.1:'+router.address().port,ROUTING_GRAPH_RELEASE_ID:graph
+});
 const tenant = await fixture.company('Android integration fixture');
 const owner = await fixture.customer(tenant,'owner');
 const server = createServer(async (req,res) => {

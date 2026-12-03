@@ -13,6 +13,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import org.json.JSONArray
 import android.util.JsonReader
 import android.util.JsonToken
 import java.io.StringReader
@@ -48,6 +49,12 @@ internal object CompanyProtocol {
         }
         require(fields["origin"] == OfficialDeviceAccess.origin) { "This Gateway is not trusted by Core." }
         return token(fields.getValue("invitation"))
+    }
+
+    fun calculation(stops: List<JSONObject>, profile: String): JSONObject {
+        require(stops.size in 2..10) { "Choose a start, a destination and up to eight intermediate stops." }
+        return JSONObject().put("origin",stops.first()).put("destination",stops.last())
+            .put("waypoints",JSONArray(stops.drop(1).dropLast(1))).put("profile",profile)
     }
 
     fun message(operation: String, nonce: String, at: Long, payload: String) =

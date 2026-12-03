@@ -163,6 +163,7 @@ internal class CompanyWorkspace(
                 deviceCursor = null
             }
             grant = id
+            lastSuccess = 0L
         }
     }
 
@@ -623,8 +624,12 @@ internal class CompanyWorkspace(
         val points = records(item,"route").mapNotNull { stop ->
             runCatching { LocalFieldPlan.Stop(stop.getDouble("latitude"),stop.getDouble("longitude")) }.getOrNull()
         }
-        val calculation = data("$path/road-routes/active")?.optJSONObject("revision")?.optJSONObject("calculation")
-        val road = calculation?.let { runCatching { FieldRoads.fromGateway(it,points) }.getOrNull() }
+        val selectedRevision = data("$path/road-routes/active")?.optJSONObject("revision")
+        val calculation = selectedRevision?.optJSONObject("calculation")
+        val roadPoints = records(selectedRevision,"stops").map {
+            LocalFieldPlan.Stop(it.getDouble("latitude"),it.getDouble("longitude"))
+        }.ifEmpty { points }
+        val road = calculation?.let { runCatching { FieldRoads.fromGateway(it,roadPoints) }.getOrNull() }
         val fix = location?.let(PhysicalPositions::current)
         val cell = location?.let(PhysicalPositions::cell)
         val map = ObservationPlot(activity,fix,emptyList(),points,road,offlineRoads,viewport,

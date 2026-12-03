@@ -124,9 +124,8 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             JSONObject().put("latitude",it.getDouble("latitude")).put("longitude",it.getDouble("longitude"))
         }
         action(cards,"Calculate and propose road route",canWrite() && points.size >= 2) {
-            choose("Routing profile", listOf("Car","Truck")) { selected ->
-                val calculation = JSONObject().put("points",JSONArray(points))
-                    .put("profile",if (selected == 0) "auto" else "truck")
+            fun profile(stops: List<JSONObject>) = choose("Routing profile", listOf("Car","Truck")) { selected ->
+                val calculation = CompanyProtocol.calculation(stops,if (selected == 0) "auto" else "truck")
                 fun propose() = mutate("$path/road-routes","POST",JSONObject()
                     .put("expected_generation",generation).put("request_id",requestId()).put("calculation",calculation),true)
                 if (selected == 0) propose() else form("Truck dimensions","Calculate and propose") { panel ->
@@ -142,6 +141,19 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
                         propose()
                     })
                 }
+            }
+            if (points.size <= 10) profile(points)
+            else form("Select intermediate stops","Continue") { panel ->
+                label(panel,"The first and last checkpoint stay on the route. Enter up to eight intermediate checkpoint numbers in order.")
+                val selection = input(panel,"Intermediate checkpoint numbers (comma separated)")
+                ({
+                    val index = selection.text.toString().split(',').filter(String::isNotBlank).map {
+                        it.trim().toIntOrNull()?.minus(1) ?: error("Enter valid checkpoint numbers.")
+                    }
+                    require(index.size <= 8 && index.all { it in 1 until points.lastIndex } &&
+                        index.zipWithNext().all { (a,b) -> a < b }) { "Use up to eight different intermediate checkpoints in order." }
+                    profile(listOf(points.first()) + index.map(points::get) + points.last())
+                })
             }
         }
         for (revision in records(current,"revisions")) {
@@ -311,9 +323,18 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
         val diagnostics = data("$path/diagnostics")
         if (diagnostics != null) {
             val diagnosticsPane = card(parent,"Diagnostics")
-            for (key in listOf("last_seen_at","status","received_at")) {
-                val value = diagnostics.opt(key) as? String ?: continue
-                label(diagnosticsPane,"${key.replace('_',' ')} · $value")
+            label(diagnosticsPane,"Binding · ${diagnostics.optString("binding","unknown")}")
+            label(diagnosticsPane,"Packet freshness · ${diagnostics.optString("packet_recency","unknown").replace('_',' ')}")
+            diagnostics.optJSONObject("packet")?.let { packet ->
+                label(diagnosticsPane,"Last packet · ${packet.optString("received_at")}")
+                label(diagnosticsPane,"Decode · ${packet.optString("decoding")} · ingestion ${packet.optString("ingestion")}")
+                (packet.opt("failure_stage") as? String)?.let { failure ->
+                    label(diagnosticsPane,"Failure stage · ${failure.replace('_',' ')}")
+                }
+            }
+            diagnostics.optJSONObject("observation")?.let { observed ->
+                label(diagnosticsPane,"Latest observation · ${observed.optString("received_at")}")
+                label(diagnosticsPane,"GNSS fix · ${if (observed.optBoolean("fixed")) "present" else "unavailable"}")
             }
             label(diagnosticsPane,"Recent history entries · ${records(data("$path/events?limit=30"),"events").size}")
         }
