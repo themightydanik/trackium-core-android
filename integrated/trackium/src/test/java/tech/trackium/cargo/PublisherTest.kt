@@ -176,6 +176,32 @@ class PublisherTest {
     }
 
     @Test
+    fun signedJobRestrictsEmbeddedCommandsAndJournalArtifacts() {
+        val fixture = f()
+        val job = ProofProtocol.job(fixture.getJSONObject("job"),fixture.getString("pin"))
+        val store = Store()
+        val policy = PublicationCommands(job,store)
+        val custom = "trk_" + job.wire.substring(14)
+        val sign = "txnsign id:$custom publickey:auto"
+        assertTrue(policy.allows("status",false))
+        assertFalse(policy.allows(sign,true))
+        store.save(job.id,JSONObject().put("proof_id",job.id).put("wire",job.wire)
+            .put("phase","SIGN_REQUESTED").put("sign_requested",true))
+        assertFalse(policy.allows(sign,false))
+        assertTrue(policy.allows(sign,true))
+        for (command in listOf("$sign;status","txnsign id:other publickey:auto","send amount:1",
+            "txnstate id:$custom port:250 value:${job.wire}","vault","txncreate id:$custom",
+            "txnminepost data:0xab","txnimport id:$custom data:0xab")) {
+            assertFalse(command,policy.allows(command,true))
+        }
+        store.save(job.id,requireNotNull(store.state).put("phase","POST_REQUESTED")
+            .put("checkpoint_ack",JSONObject()).put("mined_data","0x1234"))
+        assertFalse(policy.allows(sign,true))
+        assertTrue(policy.allows("txnminepost data:0x1234",true))
+        assertFalse(policy.allows("txnminepost data:0x1235",true))
+    }
+
+    @Test
     fun nodeGoldenCommitmentAndAuthentication() {
         val f = f()
         assertEquals(78, ProofProtocol.job(f.getJSONObject("job"), f.getString("pin")).wire.length)

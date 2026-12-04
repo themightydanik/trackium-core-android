@@ -528,6 +528,14 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
                     }
                 }
             }
+            if (proof.optString("publisher_kind") == "local" &&
+                proof.optString("publisher_transport") == "android_minimaapi" &&
+                proof.optString("approved_at").isNotBlank() && publication != "confirmed") {
+                action(pane,"Review or resume Minima publication",canWrite()) {
+                    reviewEmbeddedPublication(path.substringAfterLast('/'),proof.getString("event_id"),id,
+                        proof.optString("event_type","Shipment evidence"))
+                }
+            }
             action(pane,"Export evidence bundle") { fetch("/v1/proofs/$id/bundle",::exportEvidence) }
         }
         val testProofs = data("/v1/integritas/proofs")
@@ -571,6 +579,22 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
                                 mutate("/v1/proof-publisher/events/$eventId/approve","POST",
                                     JSONObject().put("confirmation","PUBLISH MAINNET $eventId"))
                             })
+                        }
+                    }
+                }
+            }
+            if (it.optBoolean("enabled") && publisher?.optString("publisher_kind") == "local" &&
+                publisher.optString("publisher_transport") == "android_minimaapi") {
+                val shipment = path.substringAfterLast('/')
+                for (event in records(it,"pending_events").filter {
+                    it.optString("shipment_id") == shipment && it.optString("source_trust") != "synthetic"
+                }) {
+                    val description = event.optString("event_type").replace('_',' ') + " · " + event.optString("event_time")
+                    action(card,"Publish to Minima · $description",canWrite()) {
+                        form("Prepare publication","Request signed job") { fields ->
+                            label(fields,description)
+                            label(fields,"Reserve this event for the embedded wallet. Review the commitment and approve the transaction on the next screen.")
+                            ({ reviewEmbeddedPublication(shipment,event.getString("id"),null,description) })
                         }
                     }
                 }

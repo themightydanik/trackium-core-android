@@ -79,3 +79,36 @@ does not activate the separate embedded wallet publication capability.
 
 No physical phone, AOVX field movement, funded wallet, publication, chain
 inclusion or production TLS on a handset was exercised in this work.
+
+## PR 19 continuation
+
+Fleet now builds a native MapLibre style from the Lite vector layers, discovers
+the active release from the pinned Gateway's public workspace, validates its
+coverage metadata, and uses the same PBF tiles and glyph URLs as Lite. The
+Android style snapshot comes from Gateway main `7094167`,
+`assets/v2/vector-basemap.js`. MapLibre Native Android 13.8.0 is distributed
+under the BSD 2-Clause License. Vector data attribution remains OpenStreetMap
+contributors and Protomaps. Route, checkpoint and AOVX observations are separate
+GeoJSON overlays. Schematic linework remains available for offline and render
+failures. CI has a dedicated geographic capture using the existing public Kyiv
+Valhalla fixture and explicitly labelled emulator tracker observations.
+
+Company QR sessions use the existing approval, local-job, checkpoint and
+result endpoints. The company policy must already select the local
+`android_minimaapi` transport with a funded wallet address. A review fetches
+the deployment signer fingerprint over the pinned authenticated Gateway and
+checks the signed event chain and policy address. An explicit confirmation
+pins that signer for subsequent publications in this company and authorizes
+only the selected job. The embedded command capability is private to the
+bundled app, bound to the job and its journal, and closes when the view or
+grant changes. It sends no wallet secrets. The normal observation port still
+has no wallet commands.
+
+The Android host test runs the real APK node on a disposable private chain and
+uses its in-process transport for the transaction. The signed-job command
+policy and recovery cases run separately in JVM tests. A private-chain host
+test is not an end-to-end Mainnet proof, a production Gateway policy check or
+a physical AOVX acceptance result. Run the checklist above on a suitably
+configured company and synchronized funded wallet, with explicit authorization
+for its selected event. The production deployment and company roster contract
+are unchanged.

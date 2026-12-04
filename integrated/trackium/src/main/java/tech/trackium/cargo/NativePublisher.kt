@@ -173,7 +173,7 @@ class NativePublisher(
                     gateway.result(job.id, JSONObject().put("txpow_id", s.getString("txpow_id")))
                 val verified = refreshed.getJSONObject("verification")
                 s.put("verification", verified).put("completed", true)
-                if (verified.optBoolean("verified")) {
+                if (verified.optBoolean("verified") && confirmedLocally(job,s,verified)) {
                     checkAck(refreshed.getJSONObject("ack"), pin, job, s, "confirmed")
                     s.put("phase", "CONFIRMED")
                 } else s.put("phase", "AWAITING_VERIFICATION")
@@ -182,7 +182,7 @@ class NativePublisher(
             }
             store.reserve(job.id, localLimit)
             store.save(job.id, s)
-            readiness(job)
+            if (!s.optBoolean("sign_requested")) readiness(job)
             val custom = "trk_" + job.wire.substring(14)
             if (!s.has("mined_data")) {
                 check(System.currentTimeMillis() < expiry) {
@@ -324,7 +324,8 @@ class NativePublisher(
                 gateway.result(job.id, JSONObject().put("txpow_id", s.getString("txpow_id")))
             val verification = result.getJSONObject("verification")
             s.put("verification", verification)
-            if (verification.optBoolean("verified")) {
+            val localAgreement = confirmedLocally(job,s,verification)
+            if (verification.optBoolean("verified") && localAgreement) {
                 checkAck(result.getJSONObject("ack"), pin, job, s, "confirmed")
                 s.put("phase", "CONFIRMED").put("completed", true)
                 store.save(job.id, s)
@@ -348,6 +349,18 @@ class NativePublisher(
         } finally {
             lock.unlock()
         }
+    }
+
+    private fun confirmedLocally(job: ProofProtocol.Job, state: JSONObject, verification: JSONObject): Boolean {
+        val embedded = core as? EmbeddedPublication ?: return true
+        val local = runCatching { embedded.inclusion(job,state) }.getOrElse {
+            JSONObject().put("found",false).put("status","Local inclusion unavailable")
+        }
+        state.put("local_inclusion",local)
+        return local.optBoolean("found") &&
+            local.optLong("block") == verification.optLong("included_height",-1) &&
+            local.optString("block_id").equals(verification.optString("included_block_id"),ignoreCase = true) &&
+            local.optLong("confirmations") >= job.proof.getLong("required_depth")
     }
 
     private fun checkAck(

@@ -39,9 +39,9 @@ internal class CompanyWorkspace(
     private var shipmentSection = "Overview"
     internal var shipmentId: String? = null
     internal var deviceId: String? = null
-    private var active = false
+    @Volatile private var active = false
     private var busy = false
-    private var generation = 0
+    @Volatile private var generation = 0
     private var error = ""
     private var offline = false
     private var lastSuccess = 0L
@@ -56,6 +56,7 @@ internal class CompanyWorkspace(
     private val cache = linkedMapOf<String, JSONObject>()
     private var grant = ""
     private var viewportId: String? = null
+    private val vectorCameras = mutableMapOf<String,org.maplibre.android.camera.CameraPosition>()
     internal var viewport = ObservationPlot.Viewport()
         private set
     private lateinit var area: LinearLayout
@@ -90,6 +91,12 @@ internal class CompanyWorkspace(
         search = state?.getString("company.search").orEmpty()
         status = state?.getString("company.status") ?: "All"
         viewportId = shipmentId
+        shipmentId?.let { id ->
+            @Suppress("DEPRECATION")
+            state?.getParcelable<org.maplibre.android.camera.CameraPosition>("company.vectorCamera")?.let {
+                vectorCameras[id] = it
+            }
+        }
         viewport = ObservationPlot.Viewport(
             state?.getFloat("company.zoom", 1f) ?: 1f,
             state?.getFloat("company.x") ?: 0f,
@@ -104,6 +111,7 @@ internal class CompanyWorkspace(
         out.putString("company.section",shipmentSection)
         out.putStringArrayList("company.back",ArrayList(backStack.map { it.encode() }))
         out.putString("company.shipment", shipmentId)
+        out.putParcelable("company.vectorCamera",vectorCameras[shipmentId])
         out.putString("company.device", deviceId)
         out.putString("company.search", search)
         out.putString("company.status", status)
@@ -122,6 +130,7 @@ internal class CompanyWorkspace(
     }
 
     fun pause() {
+        generation++
         active = false
         main.removeCallbacks(tick)
         dialog?.dismiss()
@@ -268,6 +277,7 @@ internal class CompanyWorkspace(
                         val path = "/v1/devices/" + CompanyProtocol.id(tracker)
                         get(path, true)
                         get("$path/location", true)
+                        get("$path/events?limit=30", true)
                     }
                 }
                 "Shipment" -> {
@@ -361,6 +371,87 @@ internal class CompanyWorkspace(
             if (connected) {
                 offline = false
                 navigate("Home")
+            }
+        }
+    }
+
+    internal fun reviewEmbeddedPublication(shipment: String, event: String, proof: String?, description: String) {
+        if (!canWrite()) return
+        val epoch = generation
+        val session = api.state()
+        val tenant = CompanyProtocol.id(session.getString("tenant_id"))
+        val grantId = session.getString("id")
+        fun authorized() = active && generation == epoch && controller.foreground &&
+            api.state().optString("id") == grantId && api.state().optString("tenant_id") == tenant
+        val gateway = object : GatewayPort {
+            override val origin = OfficialDeviceAccess.origin
+            override val tenant = tenant
+            override fun checkpoint(id: String, input: JSONObject): JSONObject {
+                check(authorized())
+                return api.call("/v1/proofs/${CompanyProtocol.id(id)}/local-checkpoint","POST",input)
+            }
+            override fun result(id: String, input: JSONObject): JSONObject {
+                check(authorized())
+                return api.call("/v1/proofs/${CompanyProtocol.id(id)}/local-result","POST",input)
+            }
+        }
+        data class Review(val packet: JSONObject,val pin: String,val job: ProofProtocol.Job,val readiness: JSONObject)
+        run({
+            check(authorized())
+            val publisher = api.call("/v1/proof-publisher")
+            val policy = publisher.getJSONObject("policy")
+            check(publisher.getBoolean("enabled") && policy.getString("publisher_kind") == "local" &&
+                policy.getString("publisher_transport") == "android_minimaapi")
+            val pin = publisher.getString("signer_fingerprint")
+            require(Regex("[a-f0-9]{64}").matches(pin))
+            val pinFile = "proof-signer-$tenant"
+            val accepted = controller.secure.read(pinFile).optString("fingerprint")
+            check(accepted.isEmpty() || accepted == pin) { "Gateway publication signer changed; contact company administration." }
+            val id = proof ?: api.call("/v1/proof-publisher/events/${CompanyProtocol.id(event)}/approve","POST",
+                JSONObject().put("confirmation","PUBLISH MAINNET $event")).getString("id")
+            val previous = controller.store.load(CompanyProtocol.id(id))
+            val packet = if (previous?.optBoolean("sign_requested") == true)
+                previous.getJSONObject("job") else api.call("/v1/proofs/$id/local-job")
+            val job = ProofProtocol.job(packet,pin)
+            require(job.id == id && job.event == event && job.proof.getString("shipment_id") == shipment &&
+                job.address.equals(policy.getString("publisher_address"),ignoreCase = true) &&
+                job.records.getJSONObject(0).getString("tenant_id") == tenant)
+            require(job.proof.getJSONObject("commitment").getString("source_trust") != "synthetic") {
+                "Synthetic events cannot be published from the embedded wallet."
+            }
+            val readiness = if (previous?.optBoolean("sign_requested") == true) JSONObject()
+                else EmbeddedPublication(activity,job,controller.store,false,::authorized).use { port ->
+                    NativePublisher(controller.store,port,gateway,::authorized).readiness(job)
+                }
+            Review(packet,pin,job,readiness)
+        }) { review ->
+            val job = review.job
+            form("Publish to Minima Mainnet","Approve and publish") { fields ->
+                label(fields,description)
+                label(fields,"Commitment · ${job.wire}",13f)
+                label(fields,"Wallet · ${job.address}",13f)
+                val funds = review.readiness.optString("spendable_minima")
+                if (funds.isNotEmpty()) label(fields,"Available $funds MINIMA · input limit ${job.maxInput} MINIMA")
+                else label(fields,"Resume the original transaction from the saved journal. No new signature will be created.")
+                label(fields,"0.001 MINIMA self-transfer · zero requested burn. This uses the embedded wallet and may temporarily lock inputs.")
+                val consent = input(fields,"Type PUBLISH MAINNET to confirm")
+                ({
+                    require(consent.text.toString() == "PUBLISH MAINNET") { "Confirm this exact publication." }
+                    run({
+                        check(authorized())
+                        controller.secure.write("proof-signer-$tenant",JSONObject().put("fingerprint",review.pin))
+                        EmbeddedPublication(activity,job,controller.store,true,::authorized).use { port ->
+                            NativePublisher(controller.store,port,gateway,::authorized)
+                                .run(review.packet,review.pin,"PUBLISH MAINNET ${job.event}",true,true,1)
+                        }
+                    }) { result ->
+                        form("Minima publication","Done") { panel ->
+                            label(panel,result.optString("phase").replace('_',' '))
+                            label(panel,result.optString("txpow_id"),13f)
+                            ({ refresh() })
+                        }
+                    }
+                })
             }
         }
     }
@@ -797,7 +888,7 @@ internal class CompanyWorkspace(
         val pane = card(area,item.optString("name"))
         val selected = item.optString("device_id")
         val device = if (selected.isBlank()) null else data("/v1/devices/$selected")
-        val location = device?.let { snapshot(it, data("/v1/devices/$selected/location")) }
+        val location = device?.let { snapshot(it, data("/v1/devices/$selected/location")).put("history",data("/v1/devices/$selected/events?limit=30")) }
         val checkpoints = records(item,"checkpoints").ifEmpty { records(item,"route") }
             .mapNotNull { stop ->
                 runCatching {
@@ -837,9 +928,38 @@ internal class CompanyWorkspace(
             chart = ObservationPlot.ChartStyle(color(Design.color.tc_ds1_surface_raised),
                 color(Design.color.tc_ds1_outline_subtle),color(Design.color.tc_ds1_info),
                 color(Design.color.tc_ds1_surface),color(Design.color.tc_ds1_text)),
-            roadTileTheme = if (offline) null else dark,
-            onRoadBasemap = { basemap.text = if (it) "Road basemap · © OpenStreetMap contributors" else fallback }, onCheckpoint = ::showCheckpoint)
-        pane.addView(map,LinearLayout.LayoutParams(-1,dp(238)).apply { topMargin = dp(8) })
+            onCheckpoint = ::showCheckpoint)
+        val mapFrame = android.widget.FrameLayout(activity)
+        val fleetId = item.getString("id")
+        val history = location?.let(PhysicalPositions::history).orEmpty()
+        val fixes = (history + listOfNotNull(fix)).distinct()
+        val vector = if (offline) null else FleetVectorMap(activity,dark,road?.legs.orEmpty(),points,fixes,cell,
+            vectorCameras[fleetId],{ vectorCameras[fleetId] = it },{ kind,index ->
+                if (kind == "checkpoint") showCheckpoint(index)
+                else form(device?.optString("label") ?: "Tracker observation","Done") { fields ->
+                    if (kind == "gnss") fixes.getOrNull(index)?.let {
+                        label(fields,"AOVX GNSS · ${it.latitude}, ${it.longitude}")
+                        label(fields,"Measured ${it.measured} · received ${it.received}",13f)
+                    }
+                    if (kind == "radio" && cell != null) {
+                        label(fields,"Approximate AOVX Cell/LBS · ${cell.latitude}, ${cell.longitude}")
+                        label(fields,"Uncertainty ±${cell.accuracy.toInt()} m · ${cell.age(Instant.now()).name.lowercase()}",13f)
+                    }
+                    if (selected.isNotBlank()) action(fields,"Open tracker") {
+                        dialog?.dismiss()
+                        openDevice(selected)
+                    }
+                    ({})
+                }
+            },{ ready ->
+                if (ready) {
+                    map.visibility = android.view.View.GONE
+                    basemap.text = "© OpenStreetMap contributors · Protomaps"
+                }
+            })
+        vector?.let { mapFrame.addView(it,android.widget.FrameLayout.LayoutParams(-1,-1)) }
+        mapFrame.addView(map,android.widget.FrameLayout.LayoutParams(-1,-1))
+        pane.addView(mapFrame,LinearLayout.LayoutParams(-1,dp(310)).apply { topMargin = dp(8) })
         val controls = LinearLayout(activity)
         pane.addView(controls)
         for ((name,zoom) in listOf("Zoom in" to 1.4f,"Zoom out" to 0.7f,"Fit all" to 0f,"Fit route" to -1f)) {
@@ -852,7 +972,11 @@ internal class CompanyWorkspace(
                 minHeight = dp(48)
                 background = WorkspaceChrome.ripple(activity,color(Design.color.tc_ds1_surface_raised),dp(9).toFloat())
                 isEnabled = zoom != -1f || road != null
-                setOnClickListener { if (zoom <= 0f) map.fit(zoom == -1f) else map.zoom(zoom) }
+                setOnClickListener {
+                    if (vector?.controls(zoom) != true) {
+                        if (zoom <= 0f) map.fit(zoom == -1f) else map.zoom(zoom)
+                    }
+                }
             }
             controls.addView(control,LinearLayout.LayoutParams(0,-2,1f).apply {
                 topMargin = dp(4)
