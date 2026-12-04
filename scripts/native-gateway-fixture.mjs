@@ -1,6 +1,9 @@
 import { createServer, request } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
+import { resolve, join } from 'node:path';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { generateKeyPairSync } from 'node:crypto';
 
 const [gatewayPath, portString] = process.argv.slice(2);
 const port = Number(portString);
@@ -24,11 +27,36 @@ const router = createServer((req,res) => {
 });
 await new Promise(resolve => router.listen(0,'127.0.0.1',resolve));
 cleanup.push(() => new Promise(resolve => router.close(resolve)));
+const privateProofs = process.env.TRACKIUM_PRIVATE_PROOFS === '1';
+const proofEnv = {};
+if (privateProofs) {
+  const database = new URL(process.env.TEST_DATABASE_URL);
+  if (database.hostname !== '127.0.0.1' || database.pathname !== '/trackium')
+    throw new Error('Private publication requires the disposable loopback database');
+  const directory = await mkdtemp(join(tmpdir(),'trackium-private-proofs-'));
+  cleanup.push(() => rm(directory,{recursive:true,force:true}));
+  const signing = join(directory,'signing.pem');
+  const reader = join(directory,'reader.json');
+  await writeFile(signing,generateKeyPairSync('ec',{namedCurve:'prime256v1'}).privateKey
+    .export({type:'pkcs8',format:'pem'}),{mode:0o600});
+  await writeFile(reader,JSON.stringify({username:'fixture',password:'disposable-reader'}),{mode:0o600});
+  Object.assign(proofEnv,{
+    PROOF_MODE:'live',PROOF_PUBLISHER:'local',PROOF_ALLOW_LIVE:'true',
+    // The bundled solo node uses header 0x00. Its isolated wallet, genesis and
+    // disconnected emulator are checked before any Android wallet command.
+    PROOF_ALLOW_MAINNET:'true',PROOF_JOB_SIGNING_KEY_FILE:signing,
+    PROOF_CONFIRMATION_DEPTH:'1',MINIMA_READER_RPC_URL:'http://127.0.0.1:40114',
+    MINIMA_READER_CREDENTIAL_FILE:reader
+  });
+}
 const fixture = await coreCompanyFixture({after: handler => cleanup.push(handler)}, origin,{
-  ROUTING_VALHALLA_ORIGIN:'http://127.0.0.1:'+router.address().port,ROUTING_GRAPH_RELEASE_ID:graph
+  ...proofEnv,ROUTING_VALHALLA_ORIGIN:'http://127.0.0.1:'+router.address().port,ROUTING_GRAPH_RELEASE_ID:graph
 });
 const tenant = await fixture.company('Android integration fixture');
 const owner = await fixture.customer(tenant,'owner');
+const publicationAdmin = privateProofs ?
+  await (await import(pathToFileURL(resolve(gatewayPath,'services/gateway/src/telemetry/service.js'))))
+    .issueKey(fixture.pool,tenant,['admin','read','publish']) : null;
 const server = createServer(async (req,res) => {
   try {
     // The local test process retains the disposable browser session.
@@ -47,6 +75,31 @@ const server = createServer(async (req,res) => {
       const result = await fixture.owner(owner,'approve',{id:body.id, fingerprint:body.fingerprint});
       res.writeHead(result.httpStatus ?? result.status, {'content-type':'application/json'});
       return res.end(JSON.stringify({state:result.state}));
+    }
+    if (privateProofs && req.url === '/fixture/publication-tracker' && req.method === 'POST') {
+      const tracker = await fixture.telemetry.register(tenant,{label:'Fixture tracker',mode:'real'},'physical');
+      return res.writeHead(201,{'content-type':'application/json'}).end(JSON.stringify(tracker));
+    }
+    if (privateProofs && req.url === '/fixture/publication-approval' && req.method === 'POST') {
+      let input = '';
+      for await (const chunk of req) {
+        input += chunk;
+        if (input.length > 1024) throw new Error('Fixture publication approval too large');
+      }
+      const { address, event } = JSON.parse(input);
+      if (!/^0x[0-9a-f]{64}$/i.test(address) || !/^[0-9a-f-]{36}$/i.test(event))
+        throw new Error('Invalid fixture publication identity');
+      // Approval runs as the existing Gateway company administrator, separately
+      // from Android pairing and the subsequent private wallet authorization.
+      const headers = {authorization:'Bearer '+publicationAdmin.token};
+      const policy = await fixture.post('/v1/proof-publisher/policy',{
+        publisher_kind:'local',publisher_transport:'android_minimaapi',publisher_address:address,
+        max_publications:1,max_input:'0.01'
+      },headers);
+      if (![200,201].includes(policy.httpStatus)) return res.writeHead(policy.httpStatus).end(JSON.stringify(policy));
+      const proof = await fixture.post('/v1/proof-publisher/events/'+event+'/approve',
+        {confirmation:'PUBLISH MAINNET '+event},headers);
+      return res.writeHead(proof.httpStatus,{'content-type':'application/json'}).end(JSON.stringify(proof));
     }
     if (req.url === '/readyz') return res.writeHead(200).end();
     const upstream = request({host:'127.0.0.1',port:fixture.port,path:req.url,method:req.method,

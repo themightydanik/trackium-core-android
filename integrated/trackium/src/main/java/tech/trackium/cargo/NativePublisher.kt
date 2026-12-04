@@ -47,9 +47,23 @@ class NativePublisher(
     private fun json(c: String) =
         core.call(c) as? JSONObject ?: error("Core object response required")
 
+    private fun requireValidTransaction(check: JSONObject) {
+        val witness = check.optJSONObject("valid")
+        require(check.opt("validtransaction") == true &&
+            check.opt("allsignaturesvalid") == true &&
+            check.opt("validamounts") == true &&
+            witness?.opt("scripts") == true &&
+            witness.opt("mmrproofs") == true) {
+            "Node did not validate signatures, amounts, scripts and MMR proofs. Inspect Core before retrying."
+        }
+    }
+
     private fun consent(job: ProofProtocol.Job, text: String, live: Boolean, mainnet: Boolean) {
         check(foreground()) { "Wallet action paused: foreground confirmation required" }
-        require(live && mainnet && text == "PUBLISH MAINNET ${job.event}") {
+        val privateFixture = (core as? EmbeddedPublication)?.privateFixture == true
+        val approved = if (privateFixture) live && !mainnet && text == "PUBLISH PRIVATE FIXTURE ${job.event}"
+            else live && mainnet && text == "PUBLISH MAINNET ${job.event}"
+        require(approved) {
             "Explicit live/Mainnet and event-specific user approval required"
         }
     }
@@ -59,12 +73,11 @@ class NativePublisher(
             "Enable Trackium and grant ADMIN in BlackBear Apps, then reconnect. No wallet command sent."
         }
         val status = json("status")
-        require(status.getString("version") == ProofProtocol.ENGINE) {
-            "Unsupported BlackBear engine version"
-        }
-        require(status.getJSONObject("network").getInt("connected") > 0) {
-            "Core has no connected peers"
-        }
+        val privateFixture = (core as? EmbeddedPublication)?.privateFixture == true
+        val version = if (privateFixture) "1.1.2-TEST.31-euro4" else ProofProtocol.ENGINE
+        require(status.getString("version") == version) { "Unsupported embedded engine or network" }
+        val peers = status.getJSONObject("network").getInt("connected")
+        require(if (privateFixture) peers == 0 else peers > 0) { "Unexpected embedded node peers" }
         val height = status.getJSONObject("chain").getLong("block")
         require(height > 0)
         val tip = json("txpow block:$height")
@@ -138,6 +151,7 @@ class NativePublisher(
                     ?: JSONObject()
                         .put("schema_version", 1)
                         .put("phase", "APPROVED")
+                        .put("private_fixture", (core as? EmbeddedPublication)?.privateFixture == true)
                         .put("proof_id", job.id)
                         .put("wire", job.wire)
                         .put("pin", pin)
@@ -148,7 +162,8 @@ class NativePublisher(
                         .put("job", packet)
             val s = state
             require(
-                s.getString("wire") == job.wire &&
+                s.optBoolean("private_fixture") == ((core as? EmbeddedPublication)?.privateFixture == true) &&
+                    s.getString("wire") == job.wire &&
                     s.getString("pin") == pin &&
                     s.getString("origin") == gateway.origin &&
                     s.getString("tenant_id") == gateway.tenant &&
@@ -162,7 +177,7 @@ class NativePublisher(
                     gateway.result(job.id, JSONObject().put("txpow_id", s.getString("txpow_id")))
                 val verified = refreshed.getJSONObject("verification")
                 s.put("verification", verified).put("completed", true)
-                if (verified.optBoolean("verified")) {
+                if (verified.optBoolean("verified") && confirmedLocally(job,s,verified)) {
                     checkAck(refreshed.getJSONObject("ack"), pin, job, s, "confirmed")
                     s.put("phase", "CONFIRMED")
                 } else s.put("phase", "AWAITING_VERIFICATION")
@@ -171,7 +186,7 @@ class NativePublisher(
             }
             store.reserve(job.id, localLimit)
             store.save(job.id, s)
-            readiness(job)
+            if (!s.optBoolean("sign_requested")) readiness(job)
             val custom = "trk_" + job.wire.substring(14)
             if (!s.has("mined_data")) {
                 check(System.currentTimeMillis() < expiry) {
@@ -224,13 +239,7 @@ class NativePublisher(
                         consent(job, text, live, mainnet)
                         json("txnsign id:$custom publickey:auto")
                     }
-                    val checked = json("txncheck id:$custom")
-                    check(
-                        checked.optBoolean("validtransaction") &&
-                            checked.optBoolean("allsignaturesvalid")
-                    ) {
-                        "Signing did not yield a valid transaction: inspect Core, no automatic re-sign"
-                    }
+                    requireValidTransaction(json("txncheck id:$custom"))
                     val exported = json("txnexport id:$custom showtxn:true")
                     val txn = exported.getJSONObject("txn")
                     ProofProtocol.transaction(txn.getJSONObject("transaction"), job)
@@ -255,13 +264,7 @@ class NativePublisher(
                         "Recovered transaction changed"
                     }
                 }
-                val checked = json("txncheck id:$custom")
-                check(
-                    checked.optBoolean("validtransaction") &&
-                        checked.optBoolean("allsignaturesvalid")
-                ) {
-                    "Recovered signatures/MMR invalid: manual review"
-                }
+                requireValidTransaction(json("txncheck id:$custom"))
                 consent(job, text, live, mainnet)
                 s.put("phase", "MINING_REQUESTED")
                 store.save(job.id, s)
@@ -325,7 +328,8 @@ class NativePublisher(
                 gateway.result(job.id, JSONObject().put("txpow_id", s.getString("txpow_id")))
             val verification = result.getJSONObject("verification")
             s.put("verification", verification)
-            if (verification.optBoolean("verified")) {
+            val localAgreement = confirmedLocally(job,s,verification)
+            if (verification.optBoolean("verified") && localAgreement) {
                 checkAck(result.getJSONObject("ack"), pin, job, s, "confirmed")
                 s.put("phase", "CONFIRMED").put("completed", true)
                 store.save(job.id, s)
@@ -349,6 +353,18 @@ class NativePublisher(
         } finally {
             lock.unlock()
         }
+    }
+
+    private fun confirmedLocally(job: ProofProtocol.Job, state: JSONObject, verification: JSONObject): Boolean {
+        val embedded = core as? EmbeddedPublication ?: return true
+        val local = runCatching { embedded.inclusion(job,state) }.getOrElse {
+            JSONObject().put("found",false).put("status","Local inclusion unavailable")
+        }
+        state.put("local_inclusion",local)
+        return local.optBoolean("found") &&
+            local.optLong("block") == verification.optLong("included_height",-1) &&
+            local.optString("block_id").equals(verification.optString("included_block_id"),ignoreCase = true) &&
+            local.optLong("confirmations") >= job.proof.getLong("required_depth")
     }
 
     private fun checkAck(

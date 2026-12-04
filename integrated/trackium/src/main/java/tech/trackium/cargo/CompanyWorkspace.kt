@@ -39,9 +39,9 @@ internal class CompanyWorkspace(
     private var shipmentSection = "Overview"
     internal var shipmentId: String? = null
     internal var deviceId: String? = null
-    private var active = false
+    @Volatile private var active = false
     private var busy = false
-    private var generation = 0
+    @Volatile private var generation = 0
     private var error = ""
     private var offline = false
     private var lastSuccess = 0L
@@ -56,6 +56,7 @@ internal class CompanyWorkspace(
     private val cache = linkedMapOf<String, JSONObject>()
     private var grant = ""
     private var viewportId: String? = null
+    private val vectorCameras = mutableMapOf<String,org.maplibre.android.camera.CameraPosition>()
     internal var viewport = ObservationPlot.Viewport()
         private set
     private lateinit var area: LinearLayout
@@ -90,6 +91,12 @@ internal class CompanyWorkspace(
         search = state?.getString("company.search").orEmpty()
         status = state?.getString("company.status") ?: "All"
         viewportId = shipmentId
+        shipmentId?.let { id ->
+            @Suppress("DEPRECATION")
+            state?.getParcelable<org.maplibre.android.camera.CameraPosition>("company.vectorCamera")?.let {
+                vectorCameras[id] = it
+            }
+        }
         viewport = ObservationPlot.Viewport(
             state?.getFloat("company.zoom", 1f) ?: 1f,
             state?.getFloat("company.x") ?: 0f,
@@ -104,6 +111,7 @@ internal class CompanyWorkspace(
         out.putString("company.section",shipmentSection)
         out.putStringArrayList("company.back",ArrayList(backStack.map { it.encode() }))
         out.putString("company.shipment", shipmentId)
+        out.putParcelable("company.vectorCamera",vectorCameras[shipmentId])
         out.putString("company.device", deviceId)
         out.putString("company.search", search)
         out.putString("company.status", status)
@@ -122,6 +130,7 @@ internal class CompanyWorkspace(
     }
 
     fun pause() {
+        generation++
         active = false
         main.removeCallbacks(tick)
         dialog?.dismiss()
@@ -268,6 +277,7 @@ internal class CompanyWorkspace(
                         val path = "/v1/devices/" + CompanyProtocol.id(tracker)
                         get(path, true)
                         get("$path/location", true)
+                        get("$path/events?limit=30", true)
                     }
                 }
                 "Shipment" -> {
@@ -365,6 +375,94 @@ internal class CompanyWorkspace(
         }
     }
 
+    internal fun localPublicationState(id: String): JSONObject? =
+        runCatching { controller.store.load(CompanyProtocol.id(id)) }.getOrNull()
+            ?.takeIf { it.optString("tenant_id") == api.state().optString("tenant_id") }
+
+    internal fun reviewEmbeddedPublication(shipment: String, event: String, proof: String, description: String) {
+        if (!canWrite()) return
+        val epoch = generation
+        val session = api.state()
+        val tenant = CompanyProtocol.id(session.getString("tenant_id"))
+        val grantId = session.getString("id")
+        fun authorized() = active && generation == epoch && controller.foreground &&
+            api.state().optString("id") == grantId && api.state().optString("tenant_id") == tenant
+        val gateway = object : GatewayPort {
+            override val origin = OfficialDeviceAccess.origin
+            override val tenant = tenant
+            override fun checkpoint(id: String, input: JSONObject): JSONObject {
+                check(authorized())
+                return api.call("/v1/proofs/${CompanyProtocol.id(id)}/local-checkpoint","POST",input)
+            }
+            override fun result(id: String, input: JSONObject): JSONObject {
+                check(authorized())
+                return api.call("/v1/proofs/${CompanyProtocol.id(id)}/local-result","POST",input)
+            }
+        }
+        data class Review(val packet: JSONObject,val pin: String,val job: ProofProtocol.Job,val readiness: JSONObject)
+        run({
+            check(authorized())
+            val publisher = api.call("/v1/proof-publisher")
+            val policy = publisher.getJSONObject("policy")
+            check(publisher.getBoolean("enabled") && policy.getString("publisher_kind") == "local" &&
+                policy.getString("publisher_transport") == "android_minimaapi")
+            val pin = publisher.getString("signer_fingerprint")
+            require(Regex("[a-f0-9]{64}").matches(pin))
+            val pinFile = "proof-signer-$tenant"
+            val accepted = controller.secure.read(pinFile).optString("fingerprint")
+            check(accepted.isEmpty() || accepted == pin) { "Gateway publication signer changed; contact company administration." }
+            val id = CompanyProtocol.id(proof)
+            val previous = controller.store.load(CompanyProtocol.id(id))
+            val packet = if (previous?.optBoolean("sign_requested") == true)
+                previous.getJSONObject("job") else api.call("/v1/proofs/$id/local-job")
+            val job = ProofProtocol.job(packet,pin)
+            require(job.id == id && job.event == event && job.proof.getString("shipment_id") == shipment &&
+                job.address.equals(policy.getString("publisher_address"),ignoreCase = true) &&
+                job.records.getJSONObject(0).getString("tenant_id") == tenant)
+            require(job.proof.getJSONObject("commitment").getString("source_trust") != "synthetic") {
+                "Synthetic events cannot be published from the embedded wallet."
+            }
+            val readiness = if (previous?.optBoolean("sign_requested") == true) JSONObject()
+                else EmbeddedPublication(activity,job,controller.store,false,::authorized).use { port ->
+                    NativePublisher(controller.store,port,gateway,::authorized).readiness(job)
+                }
+            Review(packet,pin,job,readiness)
+        }) { review ->
+            val job = review.job
+            form("Publish to Minima Mainnet","Approve and publish") { fields ->
+                val record = job.records.getJSONObject(job.records.length()-1)
+                val title = data("/v1/shipments/$shipment")?.optString("name").orEmpty()
+                if (title.isNotBlank()) label(fields,title,16f,true)
+                label(fields,record.optString("event_type").replace('_',' '),14f,true)
+                label(fields,description,13f)
+                label(fields,"Commitment · ${job.wire}",13f)
+                label(fields,"Wallet · ${job.address}",13f)
+                val funds = review.readiness.optString("spendable_minima")
+                if (funds.isNotEmpty()) label(fields,"Available $funds MINIMA · input limit ${job.maxInput} MINIMA")
+                else label(fields,"Resume the original transaction from the saved journal. No new signature will be created.")
+                label(fields,"0.001 MINIMA self-transfer · zero requested burn. This uses the embedded wallet and may temporarily lock inputs.")
+                val consent = input(fields,"Type PUBLISH MAINNET to confirm")
+                ({
+                    require(consent.text.toString() == "PUBLISH MAINNET") { "Confirm this exact publication." }
+                    run({
+                        check(authorized())
+                        controller.secure.write("proof-signer-$tenant",JSONObject().put("fingerprint",review.pin))
+                        EmbeddedPublication(activity,job,controller.store,true,::authorized).use { port ->
+                            NativePublisher(controller.store,port,gateway,::authorized)
+                                .run(review.packet,review.pin,"PUBLISH MAINNET ${job.event}",true,true,1)
+                        }
+                    }) { result ->
+                        form("Minima publication","Done") { panel ->
+                            label(panel,result.optString("phase").replace('_',' '))
+                            label(panel,result.optString("txpow_id"),13f)
+                            ({ refresh() })
+                        }
+                    }
+                })
+            }
+        }
+    }
+
     internal fun mutate(path: String, method: String, body: JSONObject? = null, safeReplay: Boolean = false,
         success: (JSONObject) -> Unit = { refresh() }) {
         if (!canWrite()) return
@@ -431,7 +529,7 @@ internal class CompanyWorkspace(
         if (detail.isNotBlank()) label(row,detail,13f)
     }
 
-    internal fun badge(parent: LinearLayout, caption: String, tone: Int = Design.color.tc_ds1_accent) {
+    internal fun badge(parent: LinearLayout, caption: String, tone: Int = Design.color.tc_ds1_accent) =
         TextView(activity).apply {
             text = caption
             textSize = 12f
@@ -441,7 +539,6 @@ internal class CompanyWorkspace(
             background = WorkspaceChrome.shape(color(Design.color.tc_ds1_surface_raised),dp(12).toFloat())
             parent.addView(this,LinearLayout.LayoutParams(-2,-2).apply { topMargin = dp(4) })
         }
-    }
     internal fun card(parent: LinearLayout, heading: String) = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16),dp(12),dp(16),dp(12))
@@ -787,6 +884,42 @@ internal class CompanyWorkspace(
         pageButtons(data(shipList()),shipmentCursor) { shipmentCursor = it; refresh() }
     }
 
+    private fun revisionRoad(revision: JSONObject?, fallback: List<LocalFieldPlan.Stop>): FieldRoads.Road? {
+        val calculation = revision?.optJSONObject("calculation") ?: return null
+        return runCatching {
+            val points = records(revision,"stops").map {
+                LocalFieldPlan.Stop(it.getDouble("latitude"),it.getDouble("longitude"))
+            }.ifEmpty { fallback }
+            FieldRoads.fromGateway(calculation,points)
+        }.getOrNull()
+    }
+
+    internal fun previewRoadRevision(panel: LinearLayout, revision: JSONObject, shipment: JSONObject) {
+        val stops = records(shipment,"route").map {
+            LocalFieldPlan.Stop(it.optDouble("latitude"),it.optDouble("longitude"))
+        }
+        val road = revisionRoad(revision,stops)
+        if (road == null) {
+            label(panel,"Calculated road geometry is unavailable for this revision.",13f)
+            return
+        }
+        label(panel,"Valhalla · ${road.meters / 1000.0} km · ${(road.seconds + 59) / 60} min",14f,true)
+        label(panel,"Routing graph · ${road.snapshot}",13f)
+        val frame = android.widget.FrameLayout(activity)
+        val fallback = ObservationPlot(activity,null,emptyList(),road.stops,road,offlineRoads,ObservationPlot.Viewport(),
+            color(Design.color.tc_ds1_warning),color(Design.color.tc_ds1_accent),color(Design.color.tc_ds1_text_secondary))
+        val dark = activity.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        if (!offline) {
+            val vector = FleetVectorMap(activity,dark,road.legs,road.stops,emptyList(),null,null,{}, { _, _ -> },
+                { if (it) fallback.visibility = android.view.View.GONE })
+            frame.addView(vector,android.widget.FrameLayout.LayoutParams(-1,-1))
+        }
+        frame.addView(fallback,android.widget.FrameLayout.LayoutParams(-1,-1))
+        panel.addView(frame,LinearLayout.LayoutParams(-1,dp(220)))
+        label(panel,"© OpenStreetMap contributors · Protomaps",12f)
+    }
+
     private fun fleet() {
         selector(area)
         val path = shipPath()
@@ -798,26 +931,74 @@ internal class CompanyWorkspace(
         val pane = card(area,item.optString("name"))
         val selected = item.optString("device_id")
         val device = if (selected.isBlank()) null else data("/v1/devices/$selected")
-        val location = device?.let { snapshot(it, data("/v1/devices/$selected/location")) }
-        val points = records(item,"route").mapNotNull { stop ->
+        val location = device?.let { snapshot(it, data("/v1/devices/$selected/location")).put("history",data("/v1/devices/$selected/events?limit=30")) }
+        val checkpoints = records(item,"checkpoints").ifEmpty { records(item,"route") }
+            .mapNotNull { stop ->
+                runCatching {
+                    stop to LocalFieldPlan.Stop(stop.getDouble("latitude"),stop.getDouble("longitude"))
+                }.getOrNull()
+            }
+        fun showCheckpoint(index: Int) {
+            val (checkpoint, position) = checkpoints[index]
+            val name = checkpoint.optString("name","Checkpoint ${index + 1}")
+            form(name,"Done") { fields ->
+                label(fields,"Planned checkpoint ${index + 1} of ${checkpoints.size}")
+                label(fields,"${position.latitude}, ${position.longitude}")
+                val visit = checkpoint.opt("visited_at") as? String
+                label(fields,visit?.let { "Recorded telemetry visit · $it" } ?: "No recorded telemetry visit")
+                ({})
+            }
+        }
+        val points = checkpoints.map { it.second }
+        val routeStops = records(item,"route").mapNotNull { stop ->
             runCatching { LocalFieldPlan.Stop(stop.getDouble("latitude"),stop.getDouble("longitude")) }.getOrNull()
         }
         val selectedRevision = data("$path/road-routes/active")?.optJSONObject("revision")
-        val calculation = selectedRevision?.optJSONObject("calculation")
-        val roadPoints = records(selectedRevision,"stops").map {
-            LocalFieldPlan.Stop(it.getDouble("latitude"),it.getDouble("longitude"))
-        }.ifEmpty { points }
-        val road = calculation?.let { runCatching { FieldRoads.fromGateway(it,roadPoints) }.getOrNull() }
+        val road = revisionRoad(selectedRevision,routeStops.ifEmpty { points })
         val fix = location?.let(PhysicalPositions::current)
         val cell = location?.let(PhysicalPositions::cell)
-        badge(pane,if (offlineRoads.isEmpty()) "Schematic · no basemap" else "Offline basemap")
+        val fallback = if (offlineRoads.isEmpty()) "Schematic · road tiles unavailable" else "Offline basemap"
+        val basemap = badge(pane,fallback)
+        val dark = activity.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
         val map = ObservationPlot(activity,fix,emptyList(),points,road,offlineRoads,viewport,
             color(Design.color.tc_ds1_warning),color(Design.color.tc_ds1_accent),
             color(Design.color.tc_ds1_text_secondary),cell,
             chart = ObservationPlot.ChartStyle(color(Design.color.tc_ds1_surface_raised),
                 color(Design.color.tc_ds1_outline_subtle),color(Design.color.tc_ds1_info),
-                color(Design.color.tc_ds1_surface),color(Design.color.tc_ds1_text)))
-        pane.addView(map,LinearLayout.LayoutParams(-1,dp(238)).apply { topMargin = dp(8) })
+                color(Design.color.tc_ds1_surface),color(Design.color.tc_ds1_text)),
+            onCheckpoint = ::showCheckpoint)
+        val mapFrame = android.widget.FrameLayout(activity)
+        val fleetId = item.getString("id")
+        val history = location?.let(PhysicalPositions::history).orEmpty()
+        val fixes = (history + listOfNotNull(fix)).distinct()
+        val vector = if (offline) null else FleetVectorMap(activity,dark,road?.legs.orEmpty(),points,fixes,cell,
+            vectorCameras[fleetId],{ vectorCameras[fleetId] = it },{ kind,index ->
+                if (kind == "checkpoint") showCheckpoint(index)
+                else form(device?.optString("label") ?: "Tracker observation","Done") { fields ->
+                    if (kind == "gnss" || kind == "historical") fixes.getOrNull(index)?.let {
+                        label(fields,"AOVX ${if (kind == "historical") "historical GNSS" else "GNSS"} · ${it.latitude}, ${it.longitude}")
+                        label(fields,"Measured ${it.measured} · received ${it.received}",13f)
+                    }
+                    if (kind == "radio" && cell != null) {
+                        label(fields,"Approximate AOVX Cell/LBS · ${cell.latitude}, ${cell.longitude}")
+                        label(fields,"Uncertainty ±${cell.accuracy.toInt()} m · ${cell.age(Instant.now()).name.lowercase()}",13f)
+                    }
+                    if (selected.isNotBlank()) action(fields,"Open tracker") {
+                        dialog?.dismiss()
+                        openDevice(selected)
+                    }
+                    ({})
+                }
+            },{ ready ->
+                if (ready) {
+                    map.visibility = android.view.View.GONE
+                    basemap.text = "© OpenStreetMap contributors · Protomaps"
+                }
+            },latestFix = fix)
+        vector?.let { mapFrame.addView(it,android.widget.FrameLayout.LayoutParams(-1,-1)) }
+        mapFrame.addView(map,android.widget.FrameLayout.LayoutParams(-1,-1))
+        pane.addView(mapFrame,LinearLayout.LayoutParams(-1,dp(310)).apply { topMargin = dp(8) })
         val controls = LinearLayout(activity)
         pane.addView(controls)
         for ((name,zoom) in listOf("Zoom in" to 1.4f,"Zoom out" to 0.7f,"Fit all" to 0f,"Fit route" to -1f)) {
@@ -830,7 +1011,11 @@ internal class CompanyWorkspace(
                 minHeight = dp(48)
                 background = WorkspaceChrome.ripple(activity,color(Design.color.tc_ds1_surface_raised),dp(9).toFloat())
                 isEnabled = zoom != -1f || road != null
-                setOnClickListener { if (zoom <= 0f) map.fit(zoom == -1f) else map.zoom(zoom) }
+                setOnClickListener {
+                    if (vector?.controls(zoom) != true) {
+                        if (zoom <= 0f) map.fit(zoom == -1f) else map.zoom(zoom)
+                    }
+                }
             }
             controls.addView(control,LinearLayout.LayoutParams(0,-2,1f).apply {
                 topMargin = dp(4)
@@ -839,13 +1024,29 @@ internal class CompanyWorkspace(
         }
         if (offlineRoads.isNotEmpty()) label(pane,"Offline road linework · OpenStreetMap contributors",13f)
         badge(pane,if (road == null) "Active road unavailable" else "Calculated road route · solid")
+        if (road != null) label(pane,"Valhalla · ${road.meters / 1000.0} km · ${(road.seconds + 59) / 60} min",13f)
         badge(pane,"Planned checkpoints · numbered",Design.color.tc_ds1_warning)
         badge(pane,if (fix == null) "GNSS unavailable" else "GNSS · ${fix.measured}",Design.color.tc_ds1_info)
         val cellLabel = cell?.let { "Approximate Cell/LBS · ±${it.accuracy.toInt()} m · ${it.age(Instant.now()).name.lowercase()}" }
         label(pane,cellLabel ?: "Cell/LBS unavailable",13f)
-        val checkpointNames = records(item,"checkpoints").ifEmpty { records(item,"route") }.map { it.optString("name") }
+        if (cell != null) {
+            label(pane,"AOVX radio estimate · measured ${cell.measured ?: "unknown"}",13f)
+            label(pane,"Received ${cell.received} · resolved ${cell.resolved}",13f)
+        }
+        if (fix != null) {
+            val now = Instant.now()
+            val age = when {
+                fix.measured > now -> "Freshness unknown"
+                fix.measured < now.minusSeconds(300) -> "Stale measurement"
+                else -> "Recent measurement"
+            }
+            label(pane,"${device?.optString("label") ?: "AOVX tracker"} · ${fix.latitude}, ${fix.longitude} · $age",13f)
+            label(pane,"AOVX GNSS · received ${fix.received}",13f)
+        }
+        if (history.isNotEmpty()) label(pane,"Historical GNSS · separate points",13f)
+        val checkpointNames = checkpoints.map { it.first.optString("name") }
         action(pane,"Checkpoints · ${checkpointNames.size}",checkpointNames.isNotEmpty()) {
-            choose("Planned checkpoints",checkpointNames.mapIndexed { index,name -> "${index + 1} · $name" }) {}
+            choose("Planned checkpoints",checkpointNames.mapIndexed { index,name -> "${index + 1} · $name" }, ::showCheckpoint)
         }
         action(pane,"Open shipment") { shipment(item.getString("id")) }
     }
@@ -917,6 +1118,19 @@ internal class CompanyWorkspace(
         selector(area)
         val path = shipPath() ?: return
         workflows.evidence(area,path)
+    }
+
+    internal fun openExplorer(url: String) {
+        try {
+            activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(url)))
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(activity,"No browser available",android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    internal fun copyTransactionId(id: String) {
+        val clipboard = activity.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Minima TxPoW ID",id))
     }
 
     internal fun exportEvidence(bundle: JSONObject) = activity.share(bundle)
