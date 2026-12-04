@@ -359,13 +359,7 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
         val diagnostics = data("$path/diagnostics")
         label(info,listOfNotNull(device.optString("identity_kind",device.optString("mode")),
             diagnostics?.optString("packet_recency")?.replace('_',' ')).joinToString(" · "),14f)
-        action(info,"Rename",canWrite()) { manageDevice("Rename device","/v1/account/rename-device",id) }
         val enabled = device.optBoolean("enabled")
-        action(info,if (enabled) "Disable device" else "Enable device",canWrite()) {
-            confirm("Change device availability?","Existing observations remain in history.") {
-                mutate(path,"PATCH",JSONObject().put("enabled",!enabled))
-            }
-        }
         val location = snapshot(device,data("$path/location")).put("history",data("$path/events?limit=30"))
         val observations = card(parent,"Position observations")
         val gnss = PhysicalPositions.current(location)
@@ -398,6 +392,14 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
                 label(diagnosticsPane,"GNSS fix · ${if (observed.optBoolean("fixed")) "present" else "unavailable"}")
             }
             label(diagnosticsPane,"Recent history entries · ${records(data("$path/events?limit=30"),"events").size}")
+        }
+        action(info,"Manage device",canWrite()) {
+            choose("Manage device",listOf("Rename device",if (enabled) "Disable device" else "Enable device")) {
+                if (it == 0) manageDevice("Rename device","/v1/account/rename-device",id)
+                else confirm("Change device availability?","Existing observations remain in history.") {
+                    mutate(path,"PATCH",JSONObject().put("enabled",!enabled))
+                }
+            }
         }
     }
 
@@ -444,7 +446,8 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             val id = CompanyProtocol.id(proof.getString("id"))
             val pane = card(parent,proof.optString("event_type","Proof").replace('_',' '))
             val publication = proof.optString("state",proof.optString("status","unreported")).replace('_',' ')
-            badge(pane,if (proof.optString("mode") == "test") "TEST ONLY" else "Publication · $publication")
+            badge(pane,"Publication · $publication")
+            if (proof.optString("mode") == "test") badge(pane,"TEST ONLY")
             val verification = proof.opt("verification") as? String
             item(pane,"Independent verification",when {
                 proof.optString("mode") == "test" -> "Test evidence only"
@@ -455,9 +458,12 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             action(pane,"Verify evidence",canWrite()) {
                 mutate("/v1/proofs/$id/verify","POST",JSONObject()) { result ->
                     form("Verification result","Done") { fields ->
-                        label(fields,"State · ${result.optString("state",result.optString("status","See Gateway record"))}")
-                        val verification = result.opt("verification")
-                        label(fields,"Independent verification · " + (verification as? String ?: "Not reported"))
+                        val status = result.optString("status","unavailable").replace('_',' ')
+                        badge(fields,if (result.optBoolean("verified")) "Verified by independent node"
+                            else "Independent verification · $status")
+                        result.optString("reason").takeIf(String::isNotBlank)?.let {
+                            label(fields,it.replace('_',' ').lowercase().replaceFirstChar(Char::uppercase))
+                        }
                         ({})
                     }
                 }

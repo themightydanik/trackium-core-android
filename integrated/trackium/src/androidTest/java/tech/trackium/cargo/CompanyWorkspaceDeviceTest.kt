@@ -233,7 +233,15 @@ class CompanyWorkspaceDeviceTest {
                     assertTrue("Missing shipment section $section", heading in data)
                 }
                 if (page == "Device") assertTrue("Position observations" in data)
-                if (page == "Fleet") assertTrue(data.any { it.contains("Calculated road route") })
+                if (page == "Fleet") {
+                    assertTrue(data.any { it.contains("Calculated road route") })
+                    assertTrue(data.any { it.startsWith("GNSS ·") })
+                    assertTrue(data.any { it.startsWith("Approximate Cell/LBS ·") })
+                }
+                if (page == "Evidence") {
+                    assertTrue("TEST ONLY" in data)
+                    assertTrue("Publication · pending" in data)
+                }
                 val image = Bitmap.createBitmap(root.width,root.height,Bitmap.Config.ARGB_8888)
                 root.draw(Canvas(image))
                 val dir = File(activity.getExternalFilesDir(null),"core-review").apply { mkdirs() }
@@ -362,10 +370,14 @@ class CompanyWorkspaceDeviceTest {
             "/v1/shipments/$ship/operations" -> JSONObject().put("version",0).put("events",JSONArray())
             "/v1/shipments/$ship/events" -> JSONObject().put("events",JSONArray(listOf(
                 JSONObject().put("event_type","shipment_created").put("event_time",expiry()).put("source_trust","unverified"))))
-            "/v1/shipments/$ship/proofs" -> JSONObject().put("proofs",JSONArray())
+            "/v1/shipments/$ship/proofs" -> JSONObject().put("proofs",JSONArray(listOf(
+                JSONObject().put("id","00000000-0000-4000-8000-000000000005").put("mode","test")
+                    .put("event_type","Shipment record").put("state","submitted").put("updated_at",observedAt),
+                JSONObject().put("id","00000000-0000-4000-8000-000000000006").put("mode","live")
+                    .put("event_type","Checkpoint record").put("state","pending").put("updated_at",observedAt))))
             "/v1/devices" -> JSONObject().put("devices",JSONArray(listOf(device)))
             "/v1/devices/$tracker" -> device
-            "/v1/devices/$tracker/location" -> JSONObject().put("device_id",tracker).put("location",fix)
+            "/v1/devices/$tracker/location" -> JSONObject().put("device_id",tracker).put("location",fix).put("last_cell_position",cell)
             "/v1/devices/$tracker/radio-positions" -> JSONObject().put("positions",JSONArray(listOf(cell)))
             "/v1/devices/$tracker/diagnostics" -> JSONObject().put("binding","bound").put("packet_recency","recent")
             "/v1/proof-publisher" -> JSONObject().put("enabled",false)
