@@ -1,6 +1,11 @@
 package tech.trackium.cargo
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
 import android.os.SystemClock
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -53,18 +58,38 @@ class FleetVectorDeviceTest {
                     }
                     assertTrue("MapLibre did not render deployed vector features",drawn.await(45,TimeUnit.SECONDS))
                     SystemClock.sleep(600)
-                    val image = requireNotNull(instrument.uiAutomation.takeScreenshot())
                     scenario.onActivity {
+                        val root = it.findViewById<ViewGroup>(android.R.id.content)
+                        val texture = views(root).filterIsInstance<TextureView>().first { view -> view.isAvailable }
+                        val map = requireNotNull(texture.bitmap) { "Native map frame is unavailable" }
+                        val samples = mutableSetOf<Int>()
+                        for (x in 0 until map.width step 12) for (y in 0 until map.height step 12) {
+                            val pixel = map.getPixel(x,y)
+                            if (Color.alpha(pixel) > 0 && pixel != Color.BLACK) samples.add(pixel)
+                        }
+                        assertTrue("Vector screenshot is blank",samples.size > 12)
+                        val image = Bitmap.createBitmap(root.width,root.height,Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(image)
+                        root.draw(canvas)
+                        val origin = IntArray(2).also(root::getLocationInWindow)
+                        val position = IntArray(2).also(texture::getLocationInWindow)
+                        canvas.drawBitmap(map,(position[0]-origin[0]).toFloat(),(position[1]-origin[1]).toFloat(),null)
                         val dir = File(it.getExternalFilesDir(null),"core-review").apply { mkdirs() }
                         File(dir,"fleet-vector-${if (dark) "dark" else "light"}.png").outputStream().use { output ->
                             image.compress(Bitmap.CompressFormat.PNG,100,output)
                         }
+                        map.recycle()
+                        image.recycle()
                     }
-                    image.recycle()
                 }
             }
         } finally {
             TrackiumCoreAccess.install { false }
         }
     }
+    private fun views(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(views(view.getChildAt(index)))
+    }
+
 }
