@@ -33,6 +33,7 @@ class PublisherTest {
         val calls = mutableListOf<String>()
         var exists = false
         var signed = false
+        var scriptsValid = true
         var lostSign = false
         var lostPost = false
         var posted = false
@@ -103,6 +104,9 @@ class PublisherTest {
                 }
                 "txncheck" ->
                     JSONObject().put("validtransaction", signed).put("allsignaturesvalid", signed)
+                        .put("validamounts",signed)
+                        .put("scripts",1)
+                        .put("valid",JSONObject().put("scripts",scriptsValid).put("mmrproofs",signed))
                 "txnexport" ->
                     JSONObject()
                         .put("data", "0x4567")
@@ -234,6 +238,17 @@ class PublisherTest {
         g.verified = false
         assertEquals("AWAITING_VERIFICATION", run(f, s, c, g).getString("phase"))
         assertEquals(1, c.calls.count { it.startsWith("txnsign ") })
+    }
+
+    @Test
+    fun positiveScriptCountDoesNotOverrideRejectedScriptVerdict() {
+        val fixture = f()
+        val store = Store()
+        val core = Core(fixture).apply { scriptsValid = false }
+        val gateway = Gateway(fixture)
+        fails { run(fixture,store,core,gateway) }
+        assertTrue(store.state!!.getBoolean("sign_requested"))
+        assertTrue(core.calls.none { it.startsWith("txnmine ") || it.startsWith("txnminepost ") })
     }
 
     @Test

@@ -23,9 +23,19 @@ internal class ObservationPlot(
     private val accent: Int,
     private val secondary: Int,
     private val cell: PhysicalPositions.Cell? = null,
-    private val chart: ChartStyle? = null
+    private val chart: ChartStyle? = null,
+    roadTileTheme: Boolean? = null,
+    private val onRoadBasemap: (Boolean) -> Unit = {},
+    private val onCheckpoint: ((Int) -> Unit)? = null
 ) : View(context) {
     data class ChartStyle(val canvas: Int, val grid: Int, val gnss: Int, val surface: Int, val text: Int)
+    private val tiles = roadTileTheme?.let { FleetRoadTiles(this,it) }
+    private var showingRoadTiles = false
+    private val checkpointCenters = mutableListOf<Pair<Float,Float>>()
+    override fun onDetachedFromWindow() {
+        tiles?.detach()
+        super.onDetachedFromWindow()
+    }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private fun stop(fix: PhysicalPositions.Fix) = LocalFieldPlan.Stop(fix.latitude,fix.longitude)
     private val latest = latest
@@ -43,6 +53,17 @@ internal class ObservationPlot(
     })
     private val dragGesture = GestureDetector(context,object:GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e:MotionEvent) = true
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            val select = onCheckpoint ?: return false
+            val reach = 22 * resources.displayMetrics.density
+            val index = checkpointCenters.indexOfFirst { (x,y) ->
+                kotlin.math.hypot(e.x - x,e.y - y) <= reach
+            }
+            if (index < 0) return false
+            performClick()
+            select(index)
+            return true
+        }
         override fun onScroll(first:MotionEvent?, current:MotionEvent, dx:Float, dy:Float): Boolean {
             if (!scaleGesture.isInProgress) {
                 viewport.x -= dx; viewport.y -= dy
@@ -51,6 +72,7 @@ internal class ObservationPlot(
             return true
         }
     })
+    override fun performClick(): Boolean { super.performClick(); return true }
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) parent.requestDisallowInterceptTouchEvent(true)
         scaleGesture.onTouchEvent(event)
@@ -68,7 +90,8 @@ internal class ObservationPlot(
         invalidate()
     }
     private val anchor = latest?.let(::stop) ?: anchorPoints.firstOrNull() ?: LocalFieldPlan.Stop(0.0,0.0)
-    private val scale = cos(Math.toRadians(anchor.latitude)).coerceAtLeast(.05)
+    private val scale = if (tiles != null) 1.0 else cos(Math.toRadians(anchor.latitude)).coerceAtLeast(.05)
+    private fun y(stop: LocalFieldPlan.Stop) = if (tiles != null) FleetRoadTiles.mercator(stop.latitude) else stop.latitude
     private fun x(stop: LocalFieldPlan.Stop) = (((stop.longitude-anchor.longitude+540) % 360)-180) * scale
 
     internal fun cellRadiusDegrees(): Double = (cell?.accuracy ?: 0.0) / 111195.0
@@ -98,16 +121,22 @@ internal class ObservationPlot(
         }
         val points = fitPoints
         if (points.isEmpty()) return
-        val ring = cellRadiusDegrees()
+        val ring = cellRadiusDegrees() * if (tiles != null) 1 / cos(Math.toRadians(cellStop?.latitude?.coerceIn(-85.0,85.0) ?: 0.0)) else 1.0
         val includeRing = cellStop != null && !(viewport.fitRoute && road != null)
         val minX = points.minOf(::x).let { if (includeRing) minOf(it,x(cellStop!!) - ring) else it }
         val maxX = points.maxOf(::x).let { if (includeRing) maxOf(it,x(cellStop!!) + ring) else it }
-        val minY = points.minOf { it.latitude }.let { if (includeRing) minOf(it,cellStop!!.latitude - ring) else it }
-        val maxY = points.maxOf { it.latitude }.let { if (includeRing) maxOf(it,cellStop!!.latitude + ring) else it }
+        val minY = points.minOf(::y).let { if (includeRing) minOf(it,y(cellStop!!) - ring) else it }
+        val maxY = points.maxOf(::y).let { if (includeRing) maxOf(it,y(cellStop!!) + ring) else it }
         val unit = minOf((width-2*padding).coerceAtLeast(1f)/(maxX-minX).coerceAtLeast(.0003),
             (height-2*padding).coerceAtLeast(1f)/(maxY-minY).coerceAtLeast(.0003))*viewport.zoom
         fun plotX(stop: LocalFieldPlan.Stop) = (width/2 + viewport.x + (x(stop)-(minX+maxX)/2)*unit).toFloat()
-        fun plotY(stop: LocalFieldPlan.Stop) = (height/2 + viewport.y - (stop.latitude-(minY+maxY)/2)*unit).toFloat()
+        fun plotY(stop: LocalFieldPlan.Stop) = (height/2 + viewport.y - (y(stop)-(minY+maxY)/2)*unit).toFloat()
+        val visible = tiles?.draw(canvas,anchor.longitude + (minX+maxX)/2 - viewport.x/unit,
+            (minY+maxY)/2 + viewport.y/unit,unit) == true
+        if (visible != showingRoadTiles) {
+            showingRoadTiles = visible
+            post { onRoadBasemap(showingRoadTiles) }
+        }
         fun line(points: List<LocalFieldPlan.Stop>) {
             for (i in 1 until points.size) {
                 val a = points[i-1]; val b = points[i]
@@ -140,9 +169,11 @@ internal class ObservationPlot(
             paint.pathEffect = null
             paint.textAlign = Paint.Align.CENTER
             paint.textSize = 11*density
+            checkpointCenters.clear()
             plan.forEachIndexed { index, stop ->
                 val px = plotX(stop)
                 val py = plotY(stop)
+                checkpointCenters.add(px to py)
                 paint.color = chart.surface
                 canvas.drawCircle(px,py,10*density,paint)
                 paint.color = planColor

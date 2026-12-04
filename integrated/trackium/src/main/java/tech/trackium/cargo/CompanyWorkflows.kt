@@ -448,6 +448,17 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             val publication = proof.optString("state",proof.optString("status","unreported")).replace('_',' ')
             badge(pane,"Publication · $publication")
             if (proof.optString("mode") == "test") badge(pane,"TEST ONLY")
+            val network = proof.optString("chain_id")
+            val txpow = proof.optString("txpow_id")
+            if (network.isNotBlank()) label(pane,"Minima network · $network",13f)
+            if (proof.opt("included_height") is Number) label(pane,"Reported block · ${proof.getLong("included_height")}",13f)
+            if (proof.opt("confirmations") is Number)
+                label(pane,"Reported confirmations · ${proof.getInt("confirmations")}",13f)
+            ProofExplorer.mainnetUrl(proof.optString("mode"),network,txpow)?.let { url ->
+                label(pane,"TxPoW ID\n$txpow",13f)
+                action(pane,"Copy TxPoW ID") { copyTransactionId(txpow) }
+                action(pane,"Open in Minima Explorer") { openExplorer(url) }
+            }
             val verification = proof.opt("verification") as? String
             item(pane,"Independent verification",when {
                 proof.optString("mode") == "test" -> "Test evidence only"
@@ -461,6 +472,10 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
                         val status = result.optString("status","unavailable").replace('_',' ')
                         badge(fields,if (result.optBoolean("verified")) "Verified by independent node"
                             else "Independent verification · $status")
+                        if (result.opt("included_height") is Number)
+                            label(fields,"Block · ${result.getLong("included_height")}")
+                        if (result.opt("confirmations") is Number)
+                            label(fields,"Confirmations · ${result.getInt("confirmations")}")
                         result.optString("reason").takeIf(String::isNotBlank)?.let {
                             label(fields,it.replace('_',' ').lowercase().replaceFirstChar(Char::uppercase))
                         }

@@ -47,6 +47,17 @@ class NativePublisher(
     private fun json(c: String) =
         core.call(c) as? JSONObject ?: error("Core object response required")
 
+    private fun requireValidTransaction(check: JSONObject) {
+        val witness = check.optJSONObject("valid")
+        require(check.opt("validtransaction") == true &&
+            check.opt("allsignaturesvalid") == true &&
+            check.opt("validamounts") == true &&
+            witness?.opt("scripts") == true &&
+            witness.opt("mmrproofs") == true) {
+            "Node did not validate signatures, amounts, scripts and MMR proofs. Inspect Core before retrying."
+        }
+    }
+
     private fun consent(job: ProofProtocol.Job, text: String, live: Boolean, mainnet: Boolean) {
         check(foreground()) { "Wallet action paused: foreground confirmation required" }
         require(live && mainnet && text == "PUBLISH MAINNET ${job.event}") {
@@ -224,13 +235,7 @@ class NativePublisher(
                         consent(job, text, live, mainnet)
                         json("txnsign id:$custom publickey:auto")
                     }
-                    val checked = json("txncheck id:$custom")
-                    check(
-                        checked.optBoolean("validtransaction") &&
-                            checked.optBoolean("allsignaturesvalid")
-                    ) {
-                        "Signing did not yield a valid transaction: inspect Core, no automatic re-sign"
-                    }
+                    requireValidTransaction(json("txncheck id:$custom"))
                     val exported = json("txnexport id:$custom showtxn:true")
                     val txn = exported.getJSONObject("txn")
                     ProofProtocol.transaction(txn.getJSONObject("transaction"), job)
@@ -255,13 +260,7 @@ class NativePublisher(
                         "Recovered transaction changed"
                     }
                 }
-                val checked = json("txncheck id:$custom")
-                check(
-                    checked.optBoolean("validtransaction") &&
-                        checked.optBoolean("allsignaturesvalid")
-                ) {
-                    "Recovered signatures/MMR invalid: manual review"
-                }
+                requireValidTransaction(json("txncheck id:$custom"))
                 consent(job, text, live, mainnet)
                 s.put("phase", "MINING_REQUESTED")
                 store.save(job.id, s)
