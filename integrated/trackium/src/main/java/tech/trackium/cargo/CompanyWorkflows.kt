@@ -351,7 +351,7 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
         }
     }
 
-    fun device(parent: LinearLayout, path: String) = with(ui) {
+    fun device(parent: LinearLayout, path: String): Unit = with(ui) {
         val device = data(path) ?: return
         val id = CompanyProtocol.id(device.getString("id"))
         val info = card(parent,device.optString("label"))
