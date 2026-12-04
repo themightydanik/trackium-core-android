@@ -139,11 +139,14 @@ jobs:
           ./gradlew --no-daemon --max-workers=2 :app:assembleBlockDebugAndroidTest
           adb install app/build/outputs/apk/block/debug/app-block-debug.apk
           adb install app/build/outputs/apk/androidTest/block/debug/app-block-debug-androidTest.apk
-          adb shell am instrument -w -r -e trackiumDisposable true -e class tech.trackium.core.PrivatePublicationHostTest             tech.trackium.core.prototype.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/private-host.txt"
+          adb shell am instrument -w -r -e trackiumDisposable true -e class tech.trackium.core.PrivatePublicationHostTest \
+            tech.trackium.core.prototype.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/private-host.txt"
           grep -Fq 'OK (1 test)' "$RUNNER_TEMP/private-host.txt"
+          adb shell am force-stop tech.trackium.core.prototype
           adb shell cmd connectivity airplane-mode disable
           adb shell svc wifi enable
-          adb shell am instrument -w -r -e class tech.trackium.cargo.FleetVectorDeviceTest             tech.trackium.cargo.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/vector-map.txt"
+          adb shell am instrument -w -r -e class tech.trackium.cargo.FleetVectorDeviceTest \
+            tech.trackium.cargo.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/vector-map.txt"
           grep -Fq 'OK (1 test)' "$RUNNER_TEMP/vector-map.txt"
           mkdir -p dist/core-review
           adb pull /sdcard/Android/data/tech.trackium.cargo.test/files/core-review/. dist/core-review/

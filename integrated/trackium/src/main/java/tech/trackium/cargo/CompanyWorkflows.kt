@@ -530,7 +530,7 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             }
             if (proof.optString("publisher_kind") == "local" &&
                 proof.optString("publisher_transport") == "android_minimaapi" &&
-                proof.optString("approved_at").isNotBlank() && publication != "confirmed") {
+                proof.opt("approved_at") is String && publication != "confirmed") {
                 action(pane,"Review or resume Minima publication",canWrite()) {
                     reviewEmbeddedPublication(path.substringAfterLast('/'),proof.getString("event_id"),id,
                         proof.optString("event_type","Shipment evidence"))

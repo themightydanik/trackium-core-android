@@ -48,6 +48,7 @@ class FleetVectorDeviceTest {
                             listOf(PhysicalPositions.Fix(sample.latitude,sample.longitude,now,now,false)),
                             PhysicalPositions.Cell(sample.latitude+0.002,sample.longitude+0.002,300.0,now,now,now,true),
                             null,{}, { _, _ -> },{ if (it) drawn.countDown() }),LinearLayout.LayoutParams(-1,0,1f))
+                        TrackiumRuntime.get(activity.application).listener = null
                         activity.setContentView(panel)
                     }
                     assertTrue("MapLibre did not render deployed vector features",drawn.await(45,TimeUnit.SECONDS))
