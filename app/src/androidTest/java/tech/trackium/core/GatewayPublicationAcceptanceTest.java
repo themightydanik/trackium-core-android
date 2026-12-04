@@ -242,8 +242,9 @@ public class GatewayPublicationAcceptanceTest {
         assertEquals("unverified",event.getString("source_trust"));
         String eventId = event.getString("id");
         var approved = post("publication-approval",new JSONObject().put("address",address).put("event",eventId));
-        assertEquals("android_minimaapi",approved.getString("publisher_transport"));
-        String proof = approved.getString("id");
+        assertTrue(approved.getBoolean("approved"));
+        assertEquals("local",approved.getString("publisher_kind"));
+        String proof = approved.getString("proof_id");
         var packet = company.call("/v1/proofs/"+proof+"/local-job","GET",null);
         run.put("proof",proof).put("shipment",shipmentId).put("event",eventId).put("packet",packet)
             .put("tenant",company.state().getString("tenant_id"))

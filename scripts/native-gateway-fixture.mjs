@@ -54,6 +54,9 @@ const fixture = await coreCompanyFixture({after: handler => cleanup.push(handler
 });
 const tenant = await fixture.company('Android integration fixture');
 const owner = await fixture.customer(tenant,'owner');
+const publicationAdmin = privateProofs ?
+  await (await import(pathToFileURL(resolve(gatewayPath,'services/gateway/src/telemetry/service.js'))))
+    .issueKey(fixture.pool,tenant,['admin','read','publish']) : null;
 const server = createServer(async (req,res) => {
   try {
     // The local test process retains the disposable browser session.
@@ -86,13 +89,14 @@ const server = createServer(async (req,res) => {
       const { address, event } = JSON.parse(input);
       if (!/^0x[0-9a-f]{64}$/i.test(address) || !/^[0-9a-f-]{36}$/i.test(event))
         throw new Error('Invalid fixture publication identity');
-      const headers = {origin,'sec-fetch-site':'same-origin','x-trackium-client':'cargo-v2',
-        cookie:'trk_account='+owner.raw,'x-csrf-token':owner.csrf};
+      // Approval runs as the existing Gateway company administrator, separately
+      // from Android pairing and the subsequent private wallet authorization.
+      const headers = {authorization:'Bearer '+publicationAdmin.token};
       const policy = await fixture.post('/v1/proof-publisher/policy',{
         publisher_kind:'local',publisher_transport:'android_minimaapi',publisher_address:address,
         max_publications:1,max_input:'0.01'
       },headers);
-      if (policy.httpStatus !== 200) return res.writeHead(policy.httpStatus).end(JSON.stringify(policy));
+      if (![200,201].includes(policy.httpStatus)) return res.writeHead(policy.httpStatus).end(JSON.stringify(policy));
       const proof = await fixture.post('/v1/proof-publisher/events/'+event+'/approve',
         {confirmation:'PUBLISH MAINNET '+event},headers);
       return res.writeHead(proof.httpStatus,{'content-type':'application/json'}).end(JSON.stringify(proof));
