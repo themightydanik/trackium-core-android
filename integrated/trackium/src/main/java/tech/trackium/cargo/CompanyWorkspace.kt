@@ -375,6 +375,10 @@ internal class CompanyWorkspace(
         }
     }
 
+    internal fun localPublicationState(id: String): JSONObject? =
+        runCatching { controller.store.load(CompanyProtocol.id(id)) }.getOrNull()
+            ?.takeIf { it.optString("tenant_id") == api.state().optString("tenant_id") }
+
     internal fun reviewEmbeddedPublication(shipment: String, event: String, proof: String?, description: String) {
         if (!canWrite()) return
         val epoch = generation

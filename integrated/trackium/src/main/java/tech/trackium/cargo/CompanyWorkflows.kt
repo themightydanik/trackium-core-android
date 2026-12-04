@@ -530,10 +530,15 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             }
             if (proof.optString("publisher_kind") == "local" &&
                 proof.optString("publisher_transport") == "android_minimaapi" &&
-                proof.opt("approved_at") is String && publication != "confirmed") {
-                action(pane,"Review or resume Minima publication",canWrite()) {
-                    reviewEmbeddedPublication(path.substringAfterLast('/'),proof.getString("event_id"),id,
-                        proof.optString("event_type","Shipment evidence"))
+                proof.opt("approved_at") is String) {
+                val saved = localPublicationState(id)
+                val local = saved?.optString("phase")
+                if (!local.isNullOrBlank()) label(pane,"Embedded wallet · ${local.replace('_',' ').lowercase()}",13f)
+                if (publication != "confirmed" || (local != null && local != "CONFIRMED")) {
+                    action(pane,"Review or resume Minima publication",canWrite()) {
+                        reviewEmbeddedPublication(path.substringAfterLast('/'),proof.getString("event_id"),id,
+                            proof.optString("event_type","Shipment evidence"))
+                    }
                 }
             }
             action(pane,"Export evidence bundle") { fetch("/v1/proofs/$id/bundle",::exportEvidence) }
