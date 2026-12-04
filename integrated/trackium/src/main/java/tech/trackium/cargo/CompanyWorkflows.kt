@@ -101,23 +101,68 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
         val existing = records(item,"route")
         form(if (path == null) "Create shipment" else "Edit draft","Save shipment") { content ->
             val name = input(content,"Shipment name",item?.optString("name").orEmpty())
-            label(content,"Add checkpoints in order. Use one line per stop: name, latitude, longitude, radius in metres.")
-            val initial = existing.joinToString("\n") {
-                "${it.getString("name")}, ${it.getDouble("latitude")}, ${it.getDouble("longitude")}, ${it.optInt("radius_m",200)}"
+            label(content,"Add checkpoints in travel order.")
+            val checkpoints = LinearLayout(content.context).apply { orientation = LinearLayout.VERTICAL }
+            content.addView(checkpoints)
+            data class CheckpointFields(
+                val panel: LinearLayout, val heading: android.widget.TextView,
+                val name: android.widget.EditText, val latitude: android.widget.EditText,
+                val longitude: android.widget.EditText, val radius: android.widget.EditText,
+            )
+            val rows = mutableListOf<CheckpointFields>()
+            fun reorder() {
+                checkpoints.removeAllViews()
+                rows.forEachIndexed { index, fields ->
+                    fields.heading.text = "Checkpoint ${index + 1}"
+                    checkpoints.addView(fields.panel)
+                }
             }
-            val route = input(content,"Checkpoint rows",initial,true)
+            fun add(initial: JSONObject?) {
+                if (rows.size == 32) return
+                val section = LinearLayout(content.context).apply { orientation = LinearLayout.VERTICAL }
+                val heading = label(section,"",16f,true)
+                val fields = CheckpointFields(section,heading,input(section,"Name",initial?.optString("name").orEmpty()),
+                    input(section,"Latitude",initial?.optString("latitude").orEmpty()),
+                    input(section,"Longitude",initial?.optString("longitude").orEmpty()),
+                    input(section,"Arrival radius (m)",initial?.optString("radius_m","200") ?: "200"))
+                for (field in listOf(fields.latitude,fields.longitude,fields.radius)) {
+                    field.inputType = android.text.InputType.TYPE_CLASS_NUMBER or
+                        android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+                }
+                action(section,"Move earlier") {
+                    val index = rows.indexOf(fields)
+                    if (index > 0) {
+                        java.util.Collections.swap(rows,index,index - 1)
+                        reorder()
+                    }
+                }
+                action(section,"Remove checkpoint") {
+                    if (rows.size > 2) {
+                        rows.remove(fields)
+                        reorder()
+                    }
+                }
+                rows.add(fields)
+                reorder()
+            }
+            if (existing.size >= 2) existing.forEach(::add) else repeat(2) { add(null) }
+            action(content,"Add checkpoint") { add(null) }
             val conditions = item?.optJSONObject("conditions")
             val minimum = input(content,"Minimum temperature °C",conditions?.optString("temperature_min_c") ?: "0")
             val maximum = input(content,"Maximum temperature °C",conditions?.optString("temperature_max_c") ?: "8")
             val tolerance = input(content,"Temperature tolerance °C",conditions?.optString("tolerance_c") ?: "0")
             val deviation = input(content,"Maximum route deviation (m)",conditions?.optString("max_deviation_m") ?: "1000")
             ({
-                val stops = route.text.lineSequence().filter(String::isNotBlank).map { line ->
-                    val columns = line.split(',').map(String::trim)
-                    require(columns.size in 3..4 && columns[0].isNotBlank()) { "Enter a name, latitude and longitude for each checkpoint." }
-                    JSONObject().put("name",columns[0]).put("latitude",number(columns[1]))
-                        .put("longitude",number(columns[2])).put("radius_m",columns.getOrNull(3)?.let(::number) ?: 200)
-                }.toList()
+                val stops = rows.mapIndexed { index, fields ->
+                    val checkpoint = fields.name.text.toString().trim()
+                    val lat = number(fields.latitude.text.toString())
+                    val lon = number(fields.longitude.text.toString())
+                    val radius = number(fields.radius.text.toString())
+                    require(checkpoint.isNotEmpty() && lat in -90.0..90.0 && lon in -180.0..180.0 && radius > 0) {
+                        "Check the name, coordinates and radius for checkpoint ${index + 1}."
+                    }
+                    JSONObject().put("name",checkpoint).put("latitude",lat).put("longitude",lon).put("radius_m",radius)
+                }
                 require(stops.size in 2..32 && name.text.isNotBlank()) { "Enter a shipment name and at least two checkpoints." }
                 val limits = JSONObject().put("temperature_min_c",number(minimum.text.toString()))
                     .put("temperature_max_c",number(maximum.text.toString())).put("tolerance_c",number(tolerance.text.toString()))

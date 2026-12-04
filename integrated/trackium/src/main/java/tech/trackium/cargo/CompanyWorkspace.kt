@@ -866,6 +866,11 @@ internal class CompanyWorkspace(
         badge(pane,if (fix == null) "GNSS unavailable" else "GNSS · ${fix.measured}",Design.color.tc_ds1_info)
         val cellLabel = cell?.let { "Approximate Cell/LBS · ±${it.accuracy.toInt()} m · ${it.age(Instant.now()).name.lowercase()}" }
         label(pane,cellLabel ?: "Cell/LBS unavailable",13f)
+        if (cell != null) {
+            label(pane,"AOVX radio estimate · measured ${cell.measured ?: "unknown"}",13f)
+            label(pane,"Received ${cell.received} · resolved ${cell.resolved}",13f)
+        }
+        if (fix != null) label(pane,"AOVX GNSS · received ${fix.received}",13f)
         val checkpointNames = checkpoints.map { it.first.optString("name") }
         action(pane,"Checkpoints · ${checkpointNames.size}",checkpointNames.isNotEmpty()) {
             choose("Planned checkpoints",checkpointNames.mapIndexed { index,name -> "${index + 1} · $name" }, ::showCheckpoint)
