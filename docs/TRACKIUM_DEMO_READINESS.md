@@ -93,8 +93,13 @@ GeoJSON overlays. Schematic linework remains available for offline and render
 failures. CI has a dedicated geographic capture using the existing public Kyiv
 Valhalla fixture and explicitly labelled emulator tracker observations.
 
-Company QR sessions use the existing approval, local-job, checkpoint and
-result endpoints. The company policy must already select the local
+Company QR sessions use the existing local-job, checkpoint and result endpoints
+after company approval in Lite. The current approval endpoint does not accept
+an expected publisher kind or transport. A Core-side approval call could race
+a change to a server publisher policy and authorize the wrong signer. To add
+approval directly in Core, extend the Gateway approval request with an
+optional expected local publisher kind and transport and enforce these against
+the locked policy row before approving. Existing Lite callers can omit them. The company policy must already select the local
 `android_minimaapi` transport with a funded wallet address. A review fetches
 the deployment signer fingerprint over the pinned authenticated Gateway and
 checks the signed event chain and policy address. An explicit confirmation

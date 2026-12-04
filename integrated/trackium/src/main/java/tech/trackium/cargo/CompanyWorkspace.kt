@@ -379,7 +379,7 @@ internal class CompanyWorkspace(
         runCatching { controller.store.load(CompanyProtocol.id(id)) }.getOrNull()
             ?.takeIf { it.optString("tenant_id") == api.state().optString("tenant_id") }
 
-    internal fun reviewEmbeddedPublication(shipment: String, event: String, proof: String?, description: String) {
+    internal fun reviewEmbeddedPublication(shipment: String, event: String, proof: String, description: String) {
         if (!canWrite()) return
         val epoch = generation
         val session = api.state()
@@ -411,8 +411,7 @@ internal class CompanyWorkspace(
             val pinFile = "proof-signer-$tenant"
             val accepted = controller.secure.read(pinFile).optString("fingerprint")
             check(accepted.isEmpty() || accepted == pin) { "Gateway publication signer changed; contact company administration." }
-            val id = proof ?: api.call("/v1/proof-publisher/events/${CompanyProtocol.id(event)}/approve","POST",
-                JSONObject().put("confirmation","PUBLISH MAINNET $event")).getString("id")
+            val id = CompanyProtocol.id(proof)
             val previous = controller.store.load(CompanyProtocol.id(id))
             val packet = if (previous?.optBoolean("sign_requested") == true)
                 previous.getJSONObject("job") else api.call("/v1/proofs/$id/local-job")

@@ -595,11 +595,11 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
                     it.optString("shipment_id") == shipment && it.optString("source_trust") != "synthetic"
                 }) {
                     val description = event.optString("event_type").replace('_',' ') + " · " + event.optString("event_time")
-                    action(card,"Publish to Minima · $description",canWrite()) {
-                        form("Prepare publication","Request signed job") { fields ->
+                    item(card,description,"Company approval required for the embedded wallet") {
+                        form("Company approval","Open Trackium Lite") { fields ->
                             label(fields,description)
-                            label(fields,"Reserve this event for the embedded wallet. Review the commitment and approve the transaction on the next screen.")
-                            ({ reviewEmbeddedPublication(shipment,event.getString("id"),null,description) })
+                            label(fields,"Approve this event under the local Core publisher policy in the company workspace. Return here to review the signed job and authorize the wallet.")
+                            ({ openExplorer(OfficialDeviceAccess.origin + "/app/") })
                         }
                     }
                 }
