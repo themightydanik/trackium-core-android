@@ -55,9 +55,15 @@ public final class RootNavigation {
     public static View forTrackium(Activity activity) {
         return create(activity,TRACKIUM,target->{
             if(target==TRACKIUM)return;
-            activity.startActivity(new Intent(activity,MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(DESTINATION,target));
-            activity.finish();
+            openHost(activity,target);
         });
+    }
+    public static void openWallet(Activity activity) {
+        openHost(activity,WALLET);
+    }
+    private static void openHost(Activity activity,int target) {
+        activity.startActivity(new Intent(activity,MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(DESTINATION,target));
+        activity.finish();
     }
 }

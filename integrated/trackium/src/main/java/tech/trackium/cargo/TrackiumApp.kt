@@ -14,9 +14,17 @@ object TrackiumRuntime {
         controller ?: AppController(app).also { controller = it }
 }
 
-class AppController(private val app: Application) {
+class AppController private constructor(private val app: Application, factory: (SecureStore) -> CompanyGateway) {
+    constructor(app: Application) : this(app, { CompanyGateway(it) })
+
+    internal companion object {
+        fun withCompanyClient(app: Application, factory: (SecureStore) -> CompanyGateway) =
+            AppController(app, factory)
+    }
     val secure = SecureStore(app)
     val gateway = NativeGateway(secure)
+    internal val company by lazy { factory(secure) }
+    internal val companyIo = Executors.newSingleThreadExecutor()
     val store = DiskPublisherStore(secure)
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())

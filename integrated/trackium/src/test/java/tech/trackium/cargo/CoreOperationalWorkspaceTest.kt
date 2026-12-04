@@ -39,7 +39,10 @@ class CoreOperationalWorkspaceTest {
         hierarchy(root(activity)).filterIsInstance<TextView>().map { it.text.toString() }.toList()
 
     private fun press(activity: MainActivity, name: String) {
-        hierarchy(root(activity)).filterIsInstance<Button>().single { it.text == name }.performClick()
+        hierarchy(root(activity)).first { view ->
+            view.isClickable && (view.contentDescription?.toString()?.substringBefore(". ") == name ||
+                (view as? Button)?.text == name)
+        }.performClick()
         shadowOf(Looper.getMainLooper()).idle()
     }
 
@@ -54,6 +57,28 @@ class CoreOperationalWorkspaceTest {
         File(directory, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun workspaceDestinationSurvivesRecreationAndBackReturnsHome() {
+        TrackiumCoreAccess.install { true }
+        val first = Robolectric.buildActivity(MainActivity::class.java).create()
+        val state = android.os.Bundle()
+        try {
+            press(first.get(),"Fleet")
+            assertTrue(labels(first.get()).contains("Connect a company to open this workspace."))
+            first.saveInstanceState(state)
+        } finally {
+            first.destroy()
+        }
+        val restored = Robolectric.buildActivity(MainActivity::class.java).create(state)
+        try {
+            assertTrue(labels(restored.get()).contains("Connect a company to open this workspace."))
+            @Suppress("DEPRECATION")
+            restored.get().onBackPressed()
+            assertTrue(labels(restored.get()).contains("Standalone Core"))
+        } finally {
+            restored.destroy()
+        }
+    }
+
     @Test fun nativeHomeDeviceNavigationAndBackUseTheSameDetailBoundary() {
         // Authorize only the in-process view fixture. OnResume is deliberately
         // omitted so this test does not start an embedded node or read a Gateway.
@@ -61,6 +86,10 @@ class CoreOperationalWorkspaceTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         try {
             val activity = controller.get()
+            assertTrue("Standalone Core" in labels(activity))
+            press(activity, "More")
+            press(activity, "Settings")
+            press(activity, "Tracker activation, field maps and advanced diagnostics")
             val spinner = hierarchy(root(activity)).filterIsInstance<Spinner>().first()
             assertEquals(listOf("Home", "Devices", "Cargo", "Evidence", "Settings"),
                 (0 until spinner.count).map { spinner.getItemAtPosition(it) })

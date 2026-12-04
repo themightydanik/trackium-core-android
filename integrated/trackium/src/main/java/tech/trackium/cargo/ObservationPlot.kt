@@ -22,8 +22,10 @@ internal class ObservationPlot(
     private val planColor: Int,
     private val accent: Int,
     private val secondary: Int,
-    private val cell: PhysicalPositions.Cell? = null
+    private val cell: PhysicalPositions.Cell? = null,
+    private val chart: ChartStyle? = null
 ) : View(context) {
+    data class ChartStyle(val canvas: Int, val grid: Int, val gnss: Int, val surface: Int, val text: Int)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private fun stop(fix: PhysicalPositions.Fix) = LocalFieldPlan.Stop(fix.latitude,fix.longitude)
     private val latest = latest
@@ -65,7 +67,7 @@ internal class ObservationPlot(
         viewport.zoom=1f; viewport.x=0f; viewport.y=0f; viewport.fitRoute=route
         invalidate()
     }
-    private val anchor = latest?.let(::stop) ?: anchorPoints.first()
+    private val anchor = latest?.let(::stop) ?: anchorPoints.firstOrNull() ?: LocalFieldPlan.Stop(0.0,0.0)
     private val scale = cos(Math.toRadians(anchor.latitude)).coerceAtLeast(.05)
     private fun x(stop: LocalFieldPlan.Stop) = (((stop.longitude-anchor.longitude+540) % 360)-180) * scale
 
@@ -81,8 +83,21 @@ internal class ObservationPlot(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val density = resources.displayMetrics.density
-        val padding = 16 * density
+        val padding = (if (chart != null) 30 else 16) * density
+        if (chart != null) {
+            canvas.drawColor(chart.canvas)
+            if (offline.isEmpty()) {
+                paint.color = chart.grid
+                paint.strokeWidth = density / 2
+                val spacing = (24 * density).toInt().coerceAtLeast(1)
+                for (x in spacing until width step spacing)
+                    canvas.drawLine(x.toFloat(),0f,x.toFloat(),height.toFloat(),paint)
+                for (y in spacing until height step spacing)
+                    canvas.drawLine(0f,y.toFloat(),width.toFloat(),y.toFloat(),paint)
+            }
+        }
         val points = fitPoints
+        if (points.isEmpty()) return
         val ring = cellRadiusDegrees()
         val includeRing = cellStop != null && !(viewport.fitRoute && road != null)
         val minX = points.minOf(::x).let { if (includeRing) minOf(it,x(cellStop!!) - ring) else it }
@@ -106,12 +121,38 @@ internal class ObservationPlot(
         offline.forEach(::line)
         paint.color = accent
         paint.strokeWidth = 4*density
+        if (chart != null && road != null) {
+            paint.color = chart.surface
+            paint.strokeWidth = 8*density
+            road.legs.forEach(::line)
+            paint.color = accent
+            paint.strokeWidth = 5*density
+        }
         road?.legs?.forEach(::line)
         paint.color = planColor
         paint.strokeWidth = 2*density
         paint.pathEffect = DashPathEffect(floatArrayOf(6*density,5*density),0f)
-        (road?.stops ?: plan).forEach { canvas.drawCircle(plotX(it),plotY(it),4*density,paint) }
-        paint.pathEffect = null
+        if (chart == null) {
+            (road?.stops ?: plan).forEach { canvas.drawCircle(plotX(it),plotY(it),4*density,paint) }
+            paint.pathEffect = null
+        } else {
+            if (road == null) line(plan)
+            paint.pathEffect = null
+            paint.textAlign = Paint.Align.CENTER
+            paint.textSize = 11*density
+            plan.forEachIndexed { index, stop ->
+                val px = plotX(stop)
+                val py = plotY(stop)
+                paint.color = chart.surface
+                canvas.drawCircle(px,py,10*density,paint)
+                paint.color = planColor
+                paint.style = Paint.Style.STROKE
+                canvas.drawCircle(px,py,10*density,paint)
+                paint.style = Paint.Style.FILL
+                paint.color = chart.text
+                canvas.drawText((index + 1).toString(),px,py - (paint.ascent() + paint.descent()) / 2,paint)
+            }
+        }
         fun point(fix: PhysicalPositions.Fix, color: Int, radius: Float, ring: Boolean) {
             paint.color = color
             paint.style = if (ring) Paint.Style.STROKE else Paint.Style.FILL
@@ -119,11 +160,11 @@ internal class ObservationPlot(
             canvas.drawCircle(plotX(stop(fix)),plotY(stop(fix)),radius*density,paint)
         }
         history.forEach { point(it,secondary,4f,it.buffered) }
-        latest?.let { point(it,accent,7f,false) }
+        latest?.let { point(it,chart?.gnss ?: accent,if (chart == null) 7f else 5f,false) }
         cellStop?.let {
             val cx = plotX(it)
             val cy = plotY(it)
-            paint.color = 0xff3675d3.toInt()
+            paint.color = chart?.gnss ?: 0xff3675d3.toInt()
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 2*density
             paint.pathEffect = DashPathEffect(floatArrayOf(5*density,4*density),0f)

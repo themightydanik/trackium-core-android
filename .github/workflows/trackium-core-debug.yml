@@ -92,6 +92,60 @@ jobs:
             ${{ steps.project.outputs.directory }}/dist/apk-signature.txt
             ${{ steps.project.outputs.directory }}/dist/build-evidence.json
             ${{ steps.project.outputs.directory }}/dist/license-audit.json
+      - name: Install Node for the disposable Gateway
+        if: github.event_name == 'pull_request'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Exercise native Core workspace on Android
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          gateway="$RUNNER_TEMP/trackium-gateway"
+          git init "$gateway"
+          git -C "$gateway" fetch --depth=1 https://github.com/themightydanik/trackium.git 70941678b87b7fc55d1a94ab8bb2dd648b6dad7f
+          git -C "$gateway" checkout --detach FETCH_HEAD
+          npm ci --prefix "$gateway/services/gateway"
+          docker run --detach --rm --name core-gateway-postgres -p 127.0.0.1:55432:5432 \
+            -e POSTGRES_USER=trackium -e POSTGRES_PASSWORD=fixture-only -e POSTGRES_DB=trackium postgres:16-alpine
+          timeout 60 sh -ec 'until docker exec core-gateway-postgres pg_isready -U trackium; do sleep 2; done'
+          export TEST_DATABASE_URL=postgres://trackium:fixture-only@127.0.0.1:55432/trackium
+          node scripts/native-gateway-fixture.mjs "$gateway" 40113 > "$RUNNER_TEMP/core-gateway.log" 2>&1 &
+          gateway_pid=$!
+          timeout 60 sh -ec 'until curl -fsS http://127.0.0.1:40113/readyz; do sleep 1; done'
+          sudo chown "$USER" /dev/kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/core-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" 'emulator' 'system-images;android-34;default;x86_64'
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+            -n CoreReview -k 'system-images;android-34;default;x86_64' -d pixel
+          "$ANDROID_HOME/emulator/emulator" -avd CoreReview -no-window -no-audio -no-snapshot \
+            -gpu swiftshader_indirect -no-metrics > "$RUNNER_TEMP/core-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then adb logcat -d -b crash -t 100 || true; tail -30 "$RUNNER_TEMP/core-emulator.log"; fi; kill "$emulator_pid" "$gateway_pid" 2>/dev/null || true; docker stop core-gateway-postgres >/dev/null || true' EXIT
+          timeout 90 adb wait-for-device
+          timeout 180 sh -ec 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          ./gradlew --no-daemon --max-workers=2 :integrated-trackium:assembleDebugAndroidTest
+          adb install integrated/trackium/build/outputs/apk/androidTest/debug/integrated-trackium-debug-androidTest.apk
+          adb reverse tcp:40113 tcp:40113
+          adb shell am instrument -w -r -e gatewayFixturePort 40113 tech.trackium.cargo.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/native-instrumentation.txt"
+          grep -Fq 'OK (2 tests)' "$RUNNER_TEMP/native-instrumentation.txt"
+          mkdir -p dist/core-review
+          adb pull /sdcard/Android/data/tech.trackium.cargo.test/files/core-review/. dist/core-review/
+      - name: Upload native workspace screenshots
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trackium-core-native-screenshots-${{ github.run_id }}
+          if-no-files-found: error
+          retention-days: 14
+          path: ${{ steps.project.outputs.directory }}/dist/core-review
       - name: Remove ephemeral debug identity
         if: ${{ always() && steps.project.outputs.directory != '' }}
         working-directory: ${{ steps.project.outputs.directory }}
