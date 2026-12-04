@@ -234,6 +234,7 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
                     val details = result.optJSONObject("revision") ?: result
                     form("Revision ${details.optInt("version")}","Done") { panel ->
                         label(panel,"${details.optString("state")} · ${details.optString("calculated_at")}")
+                        previewRoadRevision(panel,details,shipment)
                         for (event in records(details,"audit")) label(panel,"${event.optString("state")} · ${event.optString("occurred_at")}")
                         ({})
                     }

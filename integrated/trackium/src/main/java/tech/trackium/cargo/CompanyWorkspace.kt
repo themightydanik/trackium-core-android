@@ -430,7 +430,11 @@ internal class CompanyWorkspace(
         }) { review ->
             val job = review.job
             form("Publish to Minima Mainnet","Approve and publish") { fields ->
-                label(fields,description)
+                val record = job.records.getJSONObject(job.records.length()-1)
+                val title = data("/v1/shipments/$shipment")?.optString("name").orEmpty()
+                if (title.isNotBlank()) label(fields,title,16f,true)
+                label(fields,record.optString("event_type").replace('_',' '),14f,true)
+                label(fields,description,13f)
                 label(fields,"Commitment · ${job.wire}",13f)
                 label(fields,"Wallet · ${job.address}",13f)
                 val funds = review.readiness.optString("spendable_minima")
@@ -880,6 +884,42 @@ internal class CompanyWorkspace(
         pageButtons(data(shipList()),shipmentCursor) { shipmentCursor = it; refresh() }
     }
 
+    private fun revisionRoad(revision: JSONObject?, fallback: List<LocalFieldPlan.Stop>): FieldRoads.Road? {
+        val calculation = revision?.optJSONObject("calculation") ?: return null
+        return runCatching {
+            val points = records(revision,"stops").map {
+                LocalFieldPlan.Stop(it.getDouble("latitude"),it.getDouble("longitude"))
+            }.ifEmpty { fallback }
+            FieldRoads.fromGateway(calculation,points)
+        }.getOrNull()
+    }
+
+    internal fun previewRoadRevision(panel: LinearLayout, revision: JSONObject, shipment: JSONObject) {
+        val stops = records(shipment,"route").map {
+            LocalFieldPlan.Stop(it.optDouble("latitude"),it.optDouble("longitude"))
+        }
+        val road = revisionRoad(revision,stops)
+        if (road == null) {
+            label(panel,"Calculated road geometry is unavailable for this revision.",13f)
+            return
+        }
+        label(panel,"Valhalla · ${road.meters / 1000.0} km · ${(road.seconds + 59) / 60} min",14f,true)
+        label(panel,"Routing graph · ${road.snapshot}",13f)
+        val frame = android.widget.FrameLayout(activity)
+        val fallback = ObservationPlot(activity,null,emptyList(),road.stops,road,offlineRoads,ObservationPlot.Viewport(),
+            color(Design.color.tc_ds1_warning),color(Design.color.tc_ds1_accent),color(Design.color.tc_ds1_text_secondary))
+        val dark = activity.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        if (!offline) {
+            val vector = FleetVectorMap(activity,dark,road.legs,road.stops,emptyList(),null,null,{}, { _, _ -> },
+                { if (it) fallback.visibility = android.view.View.GONE })
+            frame.addView(vector,android.widget.FrameLayout.LayoutParams(-1,-1))
+        }
+        frame.addView(fallback,android.widget.FrameLayout.LayoutParams(-1,-1))
+        panel.addView(frame,LinearLayout.LayoutParams(-1,dp(220)))
+        label(panel,"© OpenStreetMap contributors · Protomaps",12f)
+    }
+
     private fun fleet() {
         selector(area)
         val path = shipPath()
@@ -914,11 +954,7 @@ internal class CompanyWorkspace(
             runCatching { LocalFieldPlan.Stop(stop.getDouble("latitude"),stop.getDouble("longitude")) }.getOrNull()
         }
         val selectedRevision = data("$path/road-routes/active")?.optJSONObject("revision")
-        val calculation = selectedRevision?.optJSONObject("calculation")
-        val roadPoints = records(selectedRevision,"stops").map {
-            LocalFieldPlan.Stop(it.getDouble("latitude"),it.getDouble("longitude"))
-        }.ifEmpty { routeStops.ifEmpty { points } }
-        val road = calculation?.let { runCatching { FieldRoads.fromGateway(it,roadPoints) }.getOrNull() }
+        val road = revisionRoad(selectedRevision,routeStops.ifEmpty { points })
         val fix = location?.let(PhysicalPositions::current)
         val cell = location?.let(PhysicalPositions::cell)
         val fallback = if (offlineRoads.isEmpty()) "Schematic · road tiles unavailable" else "Offline basemap"
