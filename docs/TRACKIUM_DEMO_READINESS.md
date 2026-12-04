@@ -9,12 +9,25 @@ determine what the application can actually execute.
 
 | Operation | Minima reference | Bundled implementation | Trackium behavior and verdict | Required change and evidence |
 | --- | --- | --- | --- | --- |
-| Node access | Use compatible native transport and limit commands and responses | `app/libs/minima.jar`, `GlobalParams.MINIMA_VERSION` evaluates to `1.1.2` | `EmbeddedCorePort` uses the host's in-process DirectNodeApi and only permits fixed read commands. The historical publisher requires `1.1.2.31-euro4`. | Keep wallet writes gated. Prove the embedded status payload and prove a local publication capability bound to one approved job. JAR loaded on JDK 21, no wallet started. |
+| Node access | Use compatible native transport and limit commands and responses | `app/libs/minima.jar`, `GlobalParams.MINIMA_VERSION` evaluates to `1.1.2` | `EmbeddedCorePort` uses the host's in-process DirectNodeApi and only permits fixed read commands. The historical publisher requires `1.1.2.31-euro4`. | Keep wallet writes gated. Prove the embedded status payload and prove a local publication capability bound to one approved job. Base field is distinct from the runtime microversion. The isolated node reported `1.1.2-TEST.31-euro4`; Android host runtime readiness remains a separate gate. |
 | Construction and commitment | Native token `0x00`, exact amounts and change, one transaction STATE | JAR contains the manual transaction classes | Existing ProofProtocol validates signed job, state and transaction invariants. The historical publisher uses a 0.001 self-transfer, bounded inputs and no requested burn. | Preserve wire format and independently pin the deployment's issuer. Exercise real input selection, conservation and state persistence in an isolated wallet first. Source inspection only. |
-| Wallet signing and MMR | Conventional manual order `txnsign → txnbasics → txnpost`. Node owns WOTS counters. | JAR `txnbasics` calls `txnutils.setMMRandScripts`. `txnsign` signs the transaction ID. | Historical NativePublisher does state, basics, durable `SIGN_REQUESTED`, then signs. It uses mine/post rather than conventional txnpost. | Determine a working order with the exact JAR on a disposable network. Test key-use and crash recovery. Bytecode inspection does not establish the executable sequence. |
+| Wallet signing and MMR | Conventional manual order `txnsign → txnbasics → txnpost`. Node owns WOTS counters. | JAR `txnbasics` calls `txnutils.setMMRandScripts`. `txnsign` signs the transaction ID. | Historical NativePublisher does state, basics, durable `SIGN_REQUESTED`, then signs. It uses mine/post rather than conventional txnpost. | The exact JAR accepted state → basics → sign on the private solo chain. Android journal, key-use and process interruption still require end-to-end validation. |
 | Validate before posting | Read nested scripts and MMR verdicts, amounts and signatures | JAR `txncheck` emits `valid.scripts`, `valid.mmrproofs`, `validamounts`, `allsignaturesvalid` and `validtransaction` | NativePublisher fails closed unless the aggregate, amount, signature, script and MMR verdicts are all positive. | Synthetic rejection test separates script count from verdict. Validate genuinely valid and invalid transactions privately before enabling writes. |
-| Mine and submit | Preserve exact identifiers and reconcile timeouts without re-signing | Both `txnmine` and `txnminepost` are in the JAR. `txnmine` emits `txpowid` and artifact data. | NativePublisher has durable signing/mining checkpoints and an unknown-outcome path for its historical transport. | Exercise current host callback, result reconciliation and restart behavior privately. No submission executed. |
+| Mine and submit | Preserve exact identifiers and reconcile timeouts without re-signing | Both `txnmine` and `txnminepost` are in the JAR. `txnmine` emits `txpowid` and artifact data. | NativePublisher has durable signing/mining checkpoints and an unknown-outcome path for its historical transport. | The private JAR run mined, posted and found the fixture transaction with the on-chain query. The Android host and Gateway reconciliation were outside that run. |
 | Chain inclusion | Query node on-chain and corroborate independently. Retain evidence past pruning. | Existing Gateway has separate reader and proof verification APIs. | Core exposes the reported depth alongside an explicit verification result. TxPoW links require live mode, Mainnet and a syntactically valid ID. | Hardware demo must show independent inclusion and depth for a newly authorized event. Explorer host HTTP smoke and Android validation tests are separate from acceptance of any individual transaction. |
+
+## Reproduce the isolated node check
+
+Run `python3 scripts/test-minima-solo.py /path/to/java "app/libs/minima.jar:/path/to/h2-2.1.214.jar:/path/to/bcprov-jdk15on-1.69.jar:/path/to/bcpkix-jdk15on-1.69.jar:/path/to/bcutil-jdk15on-1.69.jar"`.
+The script fixes the node to loopback solo mode, requires a runtime TEST
+version before constructing a transaction, and starts with a disposable wallet.
+It constructs a 0.001 self-transfer with fixture STATE 250, applies MMR and
+script proofs, signs, checks the five verdicts, mines, posts, and polls
+`txpow onchain` against that same private chain. This exercises node commands
+and inclusion. It uses a fixture state and does not exercise a Gateway-issued
+job, the Android wallet UI, a second independent verifier or Mainnet.
+The empty transaction probe also showed why `validtransaction=true` is
+insufficient: the same node reported `validamounts=false` for that transaction.
 
 ## Gateway and map integration
 
