@@ -500,8 +500,22 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             if (proof.opt("included_height") is Number) label(pane,"Reported block · ${proof.getLong("included_height")}",13f)
             if (proof.opt("confirmations") is Number)
                 label(pane,"Reported confirmations · ${proof.getInt("confirmations")}",13f)
-            ProofExplorer.mainnetUrl(proof.optString("mode"),network,txpow)?.let { url ->
-                label(pane,"TxPoW ID\n$txpow",13f)
+            val saved = localPublicationState(id)
+            val fixture = saved?.optBoolean("private_fixture") == true
+            if (fixture) badge(pane,"PRIVATE CHAIN FIXTURE")
+            if (txpow.isNotBlank()) label(pane,"TxPoW ID\n$txpow",13f)
+            val transaction = proof.optString("transaction_id")
+            if (transaction.isNotBlank()) label(pane,"Transaction · $transaction",13f)
+            val wire = proof.optString("wire")
+            if (wire.isNotBlank()) label(pane,"Commitment · $wire",13f)
+            val inclusion = saved?.optJSONObject("local_inclusion")
+            if (inclusion?.optBoolean("found") == true) {
+                label(pane,"Embedded block · ${inclusion.getLong("block")}",13f)
+                label(pane,"Block ID · ${inclusion.getString("block_id")}",13f)
+            }
+            val confirmed = saved?.optJSONObject("verification")?.optBoolean("verified") == true
+            if (confirmed) label(pane,"Gateway verification · verified",13f,true)
+            ProofExplorer.mainnetUrl(proof.optString("mode"),network,txpow)?.takeUnless { fixture }?.let { url ->
                 action(pane,"Copy TxPoW ID") { copyTransactionId(txpow) }
                 action(pane,"Open in Minima Explorer") { openExplorer(url) }
             }
@@ -532,7 +546,6 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             if (proof.optString("publisher_kind") == "local" &&
                 proof.optString("publisher_transport") == "android_minimaapi" &&
                 proof.opt("approved_at") is String) {
-                val saved = localPublicationState(id)
                 val local = saved?.optString("phase")
                 if (!local.isNullOrBlank()) label(pane,"Embedded wallet · ${local.replace('_',' ').lowercase()}",13f)
                 if (publication != "confirmed" || (local != null && local != "CONFIRMED")) {

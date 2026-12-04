@@ -53,6 +53,8 @@ internal class EmbeddedPublication(
     store: PublisherStore,
     private val approved: Boolean,
     private val foreground: () -> Boolean,
+    private val fixtureGuard: (() -> Boolean)? = null,
+    private val fixtureResult: ((String) -> Boolean)? = null,
 ) : CorePort, Closeable {
     init { require(context.packageName == TrackiumCoreAccess.HOST) }
     private val api = DirectNodeApi(context.applicationContext,null)
@@ -61,7 +63,14 @@ internal class EmbeddedPublication(
     @Volatile private var closed = false
     override val binding = "${TrackiumCoreAccess.HOST}:embedded-publication-v1"
     override val admin = true
-    override val enabled get() = !closed && foreground() && TrackiumCoreAccess.authorized()
+    val privateFixture get() = fixtureGuard != null
+    override val enabled get() = !closed && foreground() && TrackiumCoreAccess.authorized() &&
+        (fixtureGuard?.invoke() ?: true)
+    init {
+        if (privateFixture) require(android.os.Build.HARDWARE.contains("ranchu") ||
+            android.os.Build.FINGERPRINT.contains("generic"))
+        require(fixtureResult == null || privateFixture)
+    }
 
     override fun call(command: String): Any {
         check(Looper.myLooper() != Looper.getMainLooper())
@@ -89,6 +98,8 @@ internal class EmbeddedPublication(
                 throw CoreMissing("TxPoW not found")
             throw IllegalStateException("Embedded node rejected ${command.substringBefore(' ')}")
         }
+        if (fixtureResult?.invoke(command) == true)
+            throw UnknownOutcome("Fixture discarded the completed ${command.substringBefore(' ')} response")
         return result.get("response")
     }
 

@@ -112,7 +112,7 @@ jobs:
             -e POSTGRES_USER=trackium -e POSTGRES_PASSWORD=fixture-only -e POSTGRES_DB=trackium postgres:16-alpine
           timeout 60 sh -ec 'until docker exec core-gateway-postgres pg_isready -U trackium; do sleep 2; done'
           export TEST_DATABASE_URL=postgres://trackium:fixture-only@127.0.0.1:55432/trackium
-          node scripts/native-gateway-fixture.mjs "$gateway" 40113 > "$RUNNER_TEMP/core-gateway.log" 2>&1 &
+          TRACKIUM_PRIVATE_PROOFS=1 node scripts/native-gateway-fixture.mjs "$gateway" 40113 > "$RUNNER_TEMP/core-gateway.log" 2>&1 &
           gateway_pid=$!
           timeout 60 sh -ec 'until curl -fsS http://127.0.0.1:40113/readyz; do sleep 1; done'
           sudo chown "$USER" /dev/kvm
@@ -143,6 +143,18 @@ jobs:
             tech.trackium.core.prototype.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/private-host.txt"
           grep -Fq 'OK (1 test)' "$RUNNER_TEMP/private-host.txt"
           adb shell am force-stop tech.trackium.core.prototype
+          adb shell pm clear tech.trackium.core.prototype
+          adb forward tcp:40114 tcp:40114
+          for phase in sign post verify; do
+            adb shell am instrument -w -r -e trackiumDisposable true -e publicationPhase "$phase" \
+              -e class tech.trackium.core.GatewayPublicationAcceptanceTest \
+              tech.trackium.core.prototype.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/private-publication-$phase.txt"
+            grep -Fq 'OK (1 test)' "$RUNNER_TEMP/private-publication-$phase.txt"
+            adb shell am force-stop tech.trackium.core.prototype
+          done
+          adb forward --remove tcp:40114
+          mkdir -p dist/core-review
+          adb pull /sdcard/Android/data/tech.trackium.core.prototype/files/private-proof-review/. dist/core-review/
           adb shell cmd connectivity airplane-mode disable
           adb shell svc wifi enable
           adb shell am instrument -w -r -e class tech.trackium.cargo.FleetVectorDeviceTest \

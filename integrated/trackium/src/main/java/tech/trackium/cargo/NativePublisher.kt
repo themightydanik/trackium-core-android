@@ -60,7 +60,10 @@ class NativePublisher(
 
     private fun consent(job: ProofProtocol.Job, text: String, live: Boolean, mainnet: Boolean) {
         check(foreground()) { "Wallet action paused: foreground confirmation required" }
-        require(live && mainnet && text == "PUBLISH MAINNET ${job.event}") {
+        val privateFixture = (core as? EmbeddedPublication)?.privateFixture == true
+        val approved = if (privateFixture) live && !mainnet && text == "PUBLISH PRIVATE FIXTURE ${job.event}"
+            else live && mainnet && text == "PUBLISH MAINNET ${job.event}"
+        require(approved) {
             "Explicit live/Mainnet and event-specific user approval required"
         }
     }
@@ -70,12 +73,11 @@ class NativePublisher(
             "Enable Trackium and grant ADMIN in BlackBear Apps, then reconnect. No wallet command sent."
         }
         val status = json("status")
-        require(status.getString("version") == ProofProtocol.ENGINE) {
-            "Unsupported BlackBear engine version"
-        }
-        require(status.getJSONObject("network").getInt("connected") > 0) {
-            "Core has no connected peers"
-        }
+        val privateFixture = (core as? EmbeddedPublication)?.privateFixture == true
+        val version = if (privateFixture) "1.1.2-TEST.31-euro4" else ProofProtocol.ENGINE
+        require(status.getString("version") == version) { "Unsupported embedded engine or network" }
+        val peers = status.getJSONObject("network").getInt("connected")
+        require(if (privateFixture) peers == 0 else peers > 0) { "Unexpected embedded node peers" }
         val height = status.getJSONObject("chain").getLong("block")
         require(height > 0)
         val tip = json("txpow block:$height")
@@ -149,6 +151,7 @@ class NativePublisher(
                     ?: JSONObject()
                         .put("schema_version", 1)
                         .put("phase", "APPROVED")
+                        .put("private_fixture", (core as? EmbeddedPublication)?.privateFixture == true)
                         .put("proof_id", job.id)
                         .put("wire", job.wire)
                         .put("pin", pin)
@@ -159,7 +162,8 @@ class NativePublisher(
                         .put("job", packet)
             val s = state
             require(
-                s.getString("wire") == job.wire &&
+                s.optBoolean("private_fixture") == ((core as? EmbeddedPublication)?.privateFixture == true) &&
+                    s.getString("wire") == job.wire &&
                     s.getString("pin") == pin &&
                     s.getString("origin") == gateway.origin &&
                     s.getString("tenant_id") == gateway.tenant &&
