@@ -39,7 +39,10 @@ class CoreOperationalWorkspaceTest {
         hierarchy(root(activity)).filterIsInstance<TextView>().map { it.text.toString() }.toList()
 
     private fun press(activity: MainActivity, name: String) {
-        hierarchy(root(activity)).filterIsInstance<Button>().single { it.text == name }.performClick()
+        hierarchy(root(activity)).first { view ->
+            view.isClickable && (view.contentDescription?.toString()?.substringBefore(". ") == name ||
+                (view as? Button)?.text == name)
+        }.performClick()
         shadowOf(Looper.getMainLooper()).idle()
     }
 
@@ -84,6 +87,7 @@ class CoreOperationalWorkspaceTest {
         try {
             val activity = controller.get()
             assertTrue("Standalone Core" in labels(activity))
+            press(activity, "More")
             press(activity, "Settings")
             press(activity, "Tracker activation, field maps and advanced diagnostics")
             val spinner = hierarchy(root(activity)).filterIsInstance<Spinner>().first()

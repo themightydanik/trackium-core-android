@@ -19,21 +19,35 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
     fun shipment(parent: LinearLayout, path: String) = with(ui) {
         val item = data(path) ?: return
         val status = item.optString("status")
-        val summary = card(parent,item.optString("name"))
-        label(summary,status.replaceFirstChar(Char::uppercase))
-        label(summary,"Observation source · ${item.optString("source_trust")}")
-        action(summary,"Show on Fleet") { shipment(item.getString("id"),"Fleet") }
-        action(summary,"Activity") { open("Activity") }
-        action(summary,"Evidence and proofs") { open("Evidence") }
         val points = records(item,"checkpoints")
-        val checkpointPanel = card(parent,"Checkpoints")
-        for (point in points) {
-            label(checkpointPanel,point.optString("name"),16f,true)
-            val visit = point.opt("visited_at") as? String
-            label(checkpointPanel,visit?.let { "Gateway observation · $it" } ?: "No telemetry visit recorded")
+        val section = section()
+        segments(parent,listOf("Overview","Route","Operations"),section,::selectSection)
+        when (section) {
+            "Route" -> {
+                routes(parent,path,item)
+                checkpoints(parent,points)
+                return
+            }
+            "Operations" -> {
+                operations(parent,path,points,item.getString("event_sequence"))
+                completion(parent,path)
+                assignments(parent,path)
+                return
+            }
         }
+        val summary = card(parent,item.optString("name"))
+        badge(summary,status.replaceFirstChar(Char::uppercase))
+        label(summary,"Observation source · ${item.optString("source_trust")}",13f)
+        val visited = points.count { it.opt("visited_at") is String }
+        label(summary,"$visited of ${points.size} checkpoints have telemetry visits.",14f)
+        item(summary,"Show on Fleet","Active route and tracker observations") { shipment(item.getString("id"),"Fleet") }
+        val history = card(parent,"Shipment records")
+        item(history,"Activity","Cargo events and operational history") { open("Activity") }
+        item(history,"Evidence and proofs","Publication and verification") { open("Evidence") }
         val actions = card(parent,"Shipment actions")
-        if (status == "draft") action(actions,"Edit draft",canWrite()) { shipmentForm(path,item) }
+        if (status == "draft") action(actions,"Edit draft",canWrite(),primary = true) { shipmentForm(path,item) }
+        if (status in listOf("active","delivered") && data("$path/operations?limit=50") != null)
+            action(actions,"Open operations",primary = true) { selectSection("Operations") }
         val allowed = when (status) {
             "draft" -> listOf("active","cancelled")
             "active" -> if (data("$path/completion") == null) listOf("delivered","cancelled") else listOf("cancelled")
@@ -60,10 +74,16 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
                 }
             }
         }
-        routes(parent,path,item)
-        operations(parent,path,points,item.getString("event_sequence"))
-        assignments(parent,path)
-        completion(parent,path)
+    }
+
+    private fun checkpoints(parent: LinearLayout, points: List<JSONObject>) = with(ui) {
+        val panel = card(parent,"Checkpoint progress")
+        if (points.isEmpty()) label(panel,"No planned checkpoints.")
+        for ((index,point) in points.withIndex()) {
+            val visit = point.opt("visited_at") as? String
+            item(panel,"${index + 1} · ${point.optString("name")}",
+                visit?.let { "Telemetry visit · $it" } ?: "Awaiting telemetry visit")
+        }
     }
 
     fun shipmentForm(path: String?, item: JSONObject?) = ui.trackerPicker { devices ->
@@ -117,13 +137,17 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
         ?: throw IllegalArgumentException("Enter a valid numeric value.")
 
     private fun routes(parent: LinearLayout, path: String, shipment: JSONObject) = with(ui) {
-        val current = data("$path/road-routes") ?: return
+        val current = data("$path/road-routes")
+        if (current == null) {
+            label(card(parent,"Road routes"),"Route revisions are unavailable for this shipment.")
+            return
+        }
         val cards = card(parent,"Road routes")
         val generation = current.optInt("generation")
         val points = records(shipment,"route").map {
             JSONObject().put("latitude",it.getDouble("latitude")).put("longitude",it.getDouble("longitude"))
         }
-        action(cards,"Calculate and propose road route",canWrite() && points.size >= 2) {
+        action(cards,"Calculate and propose road route",canWrite() && points.size >= 2,primary = true) {
             fun profile(stops: List<JSONObject>) = choose("Routing profile", listOf("Car","Truck")) { selected ->
                 val calculation = CompanyProtocol.calculation(stops,if (selected == 0) "auto" else "truck")
                 fun propose() = mutate("$path/road-routes","POST",JSONObject()
@@ -159,9 +183,8 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
         for (revision in records(current,"revisions")) {
             val state = revision.optString("state")
             val revisionPath = "$path/road-routes/" + CompanyProtocol.id(revision.getString("id"))
-            label(cards,"Revision ${revision.optInt("version")} · $state",16f,true)
-            label(cards,"${revision.optInt("distance_m")} m · ${revision.optInt("estimated_duration_s") / 60} min")
-            action(cards,"View revision") {
+            item(cards,"Revision ${revision.optInt("version")} · $state",
+                "${revision.optInt("distance_m")} m · ${revision.optInt("estimated_duration_s") / 60} min") {
                 fetch(revisionPath) { result ->
                     val details = result.optJSONObject("revision") ?: result
                     form("Revision ${details.optInt("version")}","Done") { panel ->
@@ -181,60 +204,94 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
     }
 
     private fun operations(parent: LinearLayout, path: String, points: List<JSONObject>, sequence: String) = with(ui) {
-        val state = data("$path/operations?limit=50") ?: return
-        val area = card(parent,"Operational reports")
-        label(area,"Manual reports are recorded separately from telemetry observations.")
+        val state = data("$path/operations?limit=50")
+        if (state == null) {
+            label(card(parent,"Operational reports"),"Reports are unavailable for this shipment.")
+            return
+        }
+        val next = card(parent,"Next action")
+        val readiness = data("$path/completion")
+        val conditions = records(readiness,"unmet_conditions")
+        val reports = records(state,"events").asReversed()
+        when {
+            readiness?.optJSONObject("closure") != null -> label(next,"Shipment completion is recorded.")
+            readiness?.optString("cargo_status") == "draft" -> label(next,"Review the route and start the shipment from Overview.")
+            conditions.isNotEmpty() -> {
+                badge(next,"${conditions.size} completion checks",tech.trackium.designsystem.R.color.tc_ds1_warning)
+                label(next,conditions.first().optString("code").replace('_',' ').replaceFirstChar(Char::uppercase))
+            }
+            readiness != null -> label(next,"Review completion eligibility and the receipt before closing the shipment.")
+            else -> label(next,"Record checkpoint activity or report an issue.")
+        }
+        label(next,"Manual reports remain separate from tracker observations.",13f)
         val version = state.optInt("version")
         val kinds = listOf("arrival","departure","handoff","issue")
         val reasons = listOf("checkpoint_activity","handoff","delay","damage","access","discrepancy","correction","other")
-        for (kind in kinds) action(area,"Report $kind",canWrite() && (kind == "issue" || points.isNotEmpty())) {
-            val report: (String?) -> Unit = { checkpoint ->
-                choose("Reason",reasons.map { it.replace('_',' ') }) { index ->
-                    form("Report $kind","Submit report") { fields ->
-                        val note = input(fields,"Notes",multi = true)
-                        ({
-                            val command = command(kind,version,reasons[index],note.text.toString())
-                            if (checkpoint != null) command.put("checkpoint_id",checkpoint)
-                            mutate("$path/operations","POST",command,true)
-                        })
-                    }
-                }
-            }
-            if (kind == "issue") report(null) else choose("Select checkpoint",points.map { it.optString("name") }) {
-                report(points[it].getString("id"))
+        action(next,"Record operational report",canWrite(),primary = true) {
+            form("Operational report","Submit report") { fields ->
+                val kind = choiceField(fields,"Report type",kinds.map { it.replaceFirstChar(Char::uppercase) })
+                val checkpoint = choiceField(fields,"Checkpoint",listOf("Select a checkpoint") + points.map { it.optString("name") })
+                val reason = choiceField(fields,"Reason",reasons.map { it.replace('_',' ').replaceFirstChar(Char::uppercase) })
+                val note = input(fields,"Notes",multi = true)
+                ({
+                    val selectedKind = kinds[kind()]
+                    val selectedReason = reasons[reason()]
+                    require(selectedKind == "issue" || checkpoint() > 0) { "Choose a checkpoint for this report." }
+                    require(selectedReason !in listOf("correction","other") || note.text.isNotBlank()) { "Enter a note for this reason." }
+                    val body = command(selectedKind,version,selectedReason,note.text.toString())
+                    if (checkpoint() > 0) body.put("checkpoint_id",points[checkpoint()-1].getString("id"))
+                    mutate("$path/operations","POST",body,true)
+                })
             }
         }
-        for (event in records(state,"events").asReversed()) {
+        val history = card(parent,"Operational reports")
+        if (reports.isEmpty()) label(history,"No operational reports recorded.")
+        fun title(event: JSONObject) = event.optString("kind").replace('_',' ').replaceFirstChar(Char::uppercase)
+        fun receipt(event: JSONObject) = "${event.optString("outcome").replace('_',' ')} · ${event.optString("occurred_at")}"
+        fun selectReport(event: JSONObject) {
             val kind = event.optString("kind")
-            val id = event.getString("id")
-            label(area,"${kind.replace('_',' ')} · ${event.optString("outcome")} · ${event.optString("occurred_at")}")
-            if (kind in kinds) {
-                action(area,"Review $kind",canWrite()) {
-                    val options = if (kind == "issue") listOf("accept","reject","resolve") else listOf("accept","reject")
-                    choose("Review decision",options.map { it.replaceFirstChar(Char::uppercase) }) { index ->
-                        confirm("Record review decision?","This action is audited.") {
-                            mutate("$path/operations","POST",command("review",version,"checkpoint_activity")
-                                .put("report_id",id).put("decision",options[index]),true)
-                        }
-                    }
-                }
-                if (kind == "handoff") action(area,"Confirm receipt",canWrite()) {
-                    confirm("Confirm handoff receipt?","Gateway requires an independent account for this action.") {
-                        mutate("$path/operations","POST",command("confirm_receipt",version,"handoff").put("report_id",id),true)
-                    }
-                }
+            val actions = when {
+                kind == "handoff" -> listOf("Review report","Confirm receipt")
+                kind in kinds -> listOf("Review report")
+                kind in listOf("review","confirm_receipt") && readiness?.optJSONObject("closure") == null -> listOf("Invalidate decision")
+                else -> emptyList()
             }
-            if (kind in listOf("review","confirm_receipt") && data("$path/completion")?.optJSONObject("closure") == null)
-                action(area,"Invalidate decision",canWrite()) {
-                    form("Invalidate decision","Record correction") { fields ->
-                        val note = input(fields,"Correction note",multi = true)
-                        ({
-                            require(note.text.isNotBlank()) { "Add a correction note." }
-                            mutate("$path/operations","POST",command("invalidate",version,"correction",note.text.toString())
-                                .put("report_id",id).put("expected_cargo_sequence",sequence),true)
-                        })
-                    }
+            if (actions.isEmpty() || !canWrite()) {
+                form(title(event),"Done") { fields ->
+                    label(fields,receipt(event))
+                    ({})
                 }
+                return
+            }
+            form(title(event),"Record decision") { fields ->
+                label(fields,receipt(event))
+                val review = if (kind == "issue") listOf("Accept","Reject","Resolve") else listOf("Accept","Reject")
+                val choices = buildList {
+                    if ("Review report" in actions) addAll(review)
+                    addAll(actions.filter { it != "Review report" })
+                }
+                val decision = choiceField(fields,"Action",choices)
+                if ("Confirm receipt" in choices) label(fields,"Receipt confirmation requires an independent account.",13f)
+                val correction = if ("Invalidate decision" in choices) input(fields,"Correction note",multi = true) else null
+                ({
+                    val selected = choices[decision()]
+                    val id = event.getString("id")
+                    val body = when (selected) {
+                        "Confirm receipt" -> command("confirm_receipt",version,"handoff")
+                        "Invalidate decision" -> {
+                            val note = correction?.text.toString()
+                            require(note.isNotBlank()) { "Add a correction note." }
+                            command("invalidate",version,"correction",note).put("expected_cargo_sequence",sequence)
+                        }
+                        else -> command("review",version,"checkpoint_activity").put("decision",selected.lowercase())
+                    }.put("report_id",id)
+                    mutate("$path/operations","POST",body,true)
+                })
+            }
+        }
+        for (event in reports.take(4)) item(history,title(event),receipt(event)) { selectReport(event) }
+        if (reports.size > 4) action(history,"All reports · ${reports.size}") {
+            choose("Operational reports",reports.map { "${title(it)} · ${receipt(it)}" }) { selectReport(reports[it]) }
         }
     }
 
@@ -259,36 +316,38 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
                 .format(Instant.now().truncatedTo(ChronoUnit.MILLIS))).put("reason",reason)
             .apply { if (note.isNotBlank()) put("note",note.trim()) }
 
-    private fun completion(parent: LinearLayout, path: String) = with(ui) {
-        val status = data("$path/completion") ?: return
+    private fun completion(parent: LinearLayout, path: String): Unit = with(ui) {
+        val status = data("$path/completion") ?: return@with
         val area = card(parent,"Completion")
         val closure = status.optJSONObject("closure")
         if (closure != null) {
             label(area,"${closure.optString("method")} · ${closure.optString("completed_at")}")
             label(area,closure.optString("reason"))
             label(area,"Telemetry corroboration · " + if (closure.optBoolean("telemetry_corroborated")) "reported" else "none")
-            return
+            return@with
         }
         for (condition in records(status,"unmet_conditions")) label(area,condition.optString("code").replace('_',' '))
-        if (status.optString("cargo_status") !in listOf("active","delivered")) return
+        if (status.optString("cargo_status") !in listOf("active","delivered")) return@with
         val exceptions = listOf("checkpoint_visits_unconfirmed","checkpoint_unconfirmed","handoff_unconfirmed","unresolved_incident")
-        for (method in listOf("standard","manual","exceptional")) action(area,"${method.replaceFirstChar(Char::uppercase)} completion",canWrite()) {
-            fun submit(category: String?) = form("Confirm $method completion","Complete shipment") { fields ->
-                label(fields,"Gateway validates checkpoint and receipt requirements and records the completion.")
+        action(area,"Review completion",canWrite()) {
+            form("Complete shipment","Record completion") { fields ->
+                label(fields,"Gateway validates checkpoint and receipt requirements before closing the shipment.")
+                val methods = listOf("manual","standard","exceptional")
+                val method = choiceField(fields,"Completion method",methods.map { it.replaceFirstChar(Char::uppercase) })
+                val category = choiceField(fields,"Exception category",listOf("None") + exceptions.map { it.replace('_',' ') })
                 val reason = input(fields,"Completion reason",multi = true)
                 ({
-                    require(method == "standard" || reason.text.isNotBlank()) { "Enter a completion reason." }
+                    val selected = methods[method()]
+                    require(selected == "standard" || reason.text.isNotBlank()) { "Enter a completion reason." }
+                    require(selected != "exceptional" || category() > 0) { "Select an exception category." }
                     val body = JSONObject().put("request_id",requestId())
                         .put("expected_cargo_sequence",status.getString("cargo_sequence"))
-                        .put("expected_operational_version",status.getInt("operational_version")).put("method",method)
+                        .put("expected_operational_version",status.getInt("operational_version")).put("method",selected)
                     if (reason.text.isNotBlank()) body.put("reason",reason.text.toString())
-                    if (category != null) body.put("exception_category",category)
+                    if (selected == "exceptional") body.put("exception_category",exceptions[category()-1])
                     mutate("$path/completion","POST",body,true)
                 })
             }
-            if (method == "exceptional") choose("Exception category",exceptions.map { it.replace('_',' ') }) {
-                submit(exceptions[it])
-            } else submit(null)
         }
     }
 
@@ -296,7 +355,10 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
         val device = data(path) ?: return
         val id = CompanyProtocol.id(device.getString("id"))
         val info = card(parent,device.optString("label"))
-        label(info,"${device.optString("identity_kind",device.optString("mode"))} · ${if (device.optBoolean("enabled")) "Enabled" else "Disabled"}")
+        badge(info,if (device.optBoolean("enabled")) "Enabled" else "Disabled")
+        val diagnostics = data("$path/diagnostics")
+        label(info,listOfNotNull(device.optString("identity_kind",device.optString("mode")),
+            diagnostics?.optString("packet_recency")?.replace('_',' ')).joinToString(" · "),14f)
         action(info,"Rename",canWrite()) { manageDevice("Rename device","/v1/account/rename-device",id) }
         val enabled = device.optBoolean("enabled")
         action(info,if (enabled) "Disable device" else "Enable device",canWrite()) {
@@ -320,7 +382,6 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
                 (point?.let { "±${it.optInt("accuracy_m")} m · unverified" } ?: "no position"))
             label(observations,"Measured ${estimate.optString("measured_at","unknown")} · received ${estimate.optString("received_at","unknown")}")
         }
-        val diagnostics = data("$path/diagnostics")
         if (diagnostics != null) {
             val diagnosticsPane = card(parent,"Diagnostics")
             label(diagnosticsPane,"Binding · ${diagnostics.optString("binding","unknown")}")
@@ -382,8 +443,15 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
         for (proof in items) {
             val id = CompanyProtocol.id(proof.getString("id"))
             val pane = card(parent,proof.optString("event_type","Proof").replace('_',' '))
-            label(pane,"${proof.optString("mode")} · ${proof.optString("state",proof.optString("status"))}")
-            label(pane,"Gateway record · ${proof.optString("source_trust")} · ${proof.optString("updated_at")}")
+            val publication = proof.optString("state",proof.optString("status","unreported")).replace('_',' ')
+            badge(pane,if (proof.optString("mode") == "test") "TEST ONLY" else "Publication · $publication")
+            val verification = proof.opt("verification") as? String
+            item(pane,"Independent verification",when {
+                proof.optString("mode") == "test" -> "Test evidence only"
+                verification.isNullOrBlank() -> "No independent result reported"
+                else -> verification.replace('_',' ')
+            })
+            label(pane,"Gateway source · ${proof.optString("source_trust")} · ${proof.optString("updated_at")}",13f)
             action(pane,"Verify evidence",canWrite()) {
                 mutate("/v1/proofs/$id/verify","POST",JSONObject()) { result ->
                     form("Verification result","Done") { fields ->

@@ -18,10 +18,12 @@ owns foreground startup and node lifecycle. EmbeddedCorePort only permits fixed 
 observations. NativePublisher's live wallet path remains disabled in the host.
 The existing Gradle workflow verifies sources, lint, tests and a review APK.
 
-The native workspace will use the existing Activity and host navigation. Home,
-Fleet, Shipments, Devices and Activity are the primary destinations. Company, Evidence,
-Settings and the host's Minima and Wallet screens are secondary. Existing tracker
-activation, local routes and diagnostics remain available through the local workspace.
+The native workspace uses the existing Activity and host navigation. Home, Fleet,
+Shipments and Devices are fixed destinations. More opens Activity, Company, Evidence,
+Minima, Wallet and Settings. Shipment details group Overview, Route and Operations,
+and Back restores the previous shipment context. The Fleet map labels its schematic
+mode when an offline basemap is unavailable. Existing tracker activation, local routes
+and diagnostics remain available through the local workspace.
 
 ## Gateway operations and acceptance
 
@@ -78,6 +80,8 @@ uses the pinned merged Gateway and a disposable PostgreSQL instance to exercise
 owner approval, signed creation and editing, readback, renewal and disconnect.
 It uses adb reverse for the test transport. Production certificate validation,
 physical scans and tracker measurements require separate acceptance.
+
+## PR 4 cross-repository limitation
 
 The current Gateway contract omits the company roster from installation
 credentials. Core displays and revokes existing field assignments. Selecting a

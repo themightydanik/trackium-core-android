@@ -9,7 +9,6 @@ import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -29,10 +28,15 @@ internal class CompanyWorkspace(
     companion object { const val SCAN_REQUEST = 782 }
     private val api get() = controller.company
     private val main = Handler(Looper.getMainLooper())
-    private val primary = listOf("Home", "Fleet", "Shipments", "Devices", "Activity")
-    private val pages = primary + listOf("Company", "Settings", "Minima", "Evidence", "Shipment", "Device")
+    private val primary = WorkspaceChrome.roots.keys
+    private val pages = primary + listOf("Company", "Settings", "Minima", "Evidence", "Activity", "Shipment", "Device")
     private var page = "Home"
-    private var parent = "Home"
+    private data class Destination(val page: String, val shipment: String?, val device: String?, val section: String) {
+        fun encode() = listOf(page,shipment.orEmpty(),device.orEmpty(),section).joinToString("|")
+    }
+    private val backStack = ArrayDeque<Destination>()
+    private var tab = "Home"
+    private var shipmentSection = "Overview"
     internal var shipmentId: String? = null
     internal var deviceId: String? = null
     private var active = false
@@ -72,7 +76,15 @@ internal class CompanyWorkspace(
 
     fun restore(state: Bundle?) {
         page = state?.getString("company.page")?.takeIf(pages::contains) ?: "Home"
-        parent = state?.getString("company.parent")?.takeIf(pages::contains) ?: "Home"
+        tab = state?.getString("company.tab")?.takeIf(primary::contains)
+            ?: page.takeIf(primary::contains) ?: "More"
+        shipmentSection = state?.getString("company.section") ?: "Overview"
+        state?.getStringArrayList("company.back")?.takeLast(16)?.forEach { entry ->
+            val parts = entry.split('|')
+            if (parts.size == 4 && parts[0] in pages) {
+                backStack.addLast(Destination(parts[0],parts[1].ifEmpty { null },parts[2].ifEmpty { null },parts[3]))
+            }
+        }
         shipmentId = state?.getString("company.shipment")
         deviceId = state?.getString("company.device")
         search = state?.getString("company.search").orEmpty()
@@ -88,7 +100,9 @@ internal class CompanyWorkspace(
 
     fun save(out: Bundle) {
         out.putString("company.page", page)
-        out.putString("company.parent", parent)
+        out.putString("company.tab",tab)
+        out.putString("company.section",shipmentSection)
+        out.putStringArrayList("company.back",ArrayList(backStack.map { it.encode() }))
         out.putString("company.shipment", shipmentId)
         out.putString("company.device", deviceId)
         out.putString("company.search", search)
@@ -113,15 +127,42 @@ internal class CompanyWorkspace(
         dialog?.dismiss()
     }
 
+    private fun currentDestination() = Destination(page,shipmentId,deviceId,shipmentSection)
+
     fun back(): Boolean {
+        val previous = backStack.removeLastOrNull()
+        if (previous != null) {
+            previous.shipment?.let(::rememberShipment)
+            shipmentId = previous.shipment
+            deviceId = previous.device
+            shipmentSection = previous.section
+            changePage(previous.page)
+            return true
+        }
         if (page == "Home") return false
-        open(if (page in listOf("Shipment", "Device", "Evidence")) parent else "Home")
+        navigate("Home")
         return true
     }
 
-    fun open(destination: String, previous: String = page) {
+    private fun navigate(destination: String) {
         if (destination == page) return
-        parent = previous
+        backStack.clear()
+        tab = destination
+        changePage(destination)
+    }
+
+    fun open(destination: String) {
+        if (destination == page) return
+        pushDestination()
+        changePage(destination)
+    }
+
+    private fun pushDestination() {
+        if (backStack.size == 16) backStack.removeFirst()
+        backStack.addLast(currentDestination())
+    }
+
+    private fun changePage(destination: String) {
         page = destination
         generation++
         error = ""
@@ -130,8 +171,17 @@ internal class CompanyWorkspace(
     }
 
     fun shipment(id: String, destination: String = "Shipment") {
+        if (page != destination) pushDestination()
+        if (id != shipmentId) shipmentSection = "Overview"
         rememberShipment(id)
-        if (page == destination) refresh() else open(destination)
+        if (page == destination) refresh() else changePage(destination)
+    }
+
+    internal fun section() = shipmentSection
+    internal fun selectSection(section: String) {
+        shipmentSection = section
+        scroll = null
+        render()
     }
 
     private fun rememberShipment(id: String) {
@@ -144,8 +194,9 @@ internal class CompanyWorkspace(
     }
 
     private fun openDevice(id: String) {
+        pushDestination()
         deviceId = CompanyProtocol.id(id)
-        open("Device")
+        changePage("Device")
     }
 
     private fun syncGrant() {
@@ -177,7 +228,7 @@ internal class CompanyWorkspace(
 
     private fun refresh() {
         syncGrant()
-        if (!active || !api.connected() || busy || page in listOf("Minima", "Settings")) {
+        if (!active || !api.connected() || busy || page in listOf("Minima", "Settings", "More")) {
             render()
             return
         }
@@ -284,6 +335,7 @@ internal class CompanyWorkspace(
     fun scanned(raw: String) {
         if (!active) return
         if (page != "Company") {
+            pushDestination()
             generation++
             page = "Company"
         }
@@ -308,8 +360,7 @@ internal class CompanyWorkspace(
         }) { connected ->
             if (connected) {
                 offline = false
-                page = "Home"
-                refresh()
+                navigate("Home")
             }
         }
     }
@@ -340,17 +391,57 @@ internal class CompanyWorkspace(
             if (title) { setTypeface(null, Typeface.BOLD); isAccessibilityHeading = true }
             parent.addView(this)
         }
-    internal fun action(parent: LinearLayout, caption: String, enabled: Boolean = true, go: () -> Unit) =
-        Button(activity).apply {
-            text = caption
-            isAllCaps = false
-            minHeight = dp(48)
-            setTextColor(activity.getColorStateList(Design.color.tc_ds1_primary_content))
-            backgroundTintList = activity.getColorStateList(Design.color.tc_ds1_primary_container)
-            isEnabled = enabled
-            setOnClickListener { go() }
-            parent.addView(this, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(4) })
+    internal fun action(parent: LinearLayout, caption: String, enabled: Boolean = true,
+        primary: Boolean = false, go: () -> Unit) = Button(activity).apply {
+        text = caption
+        isAllCaps = false
+        textSize = 14f
+        minHeight = dp(48)
+        gravity = android.view.Gravity.CENTER
+        setPadding(dp(14),dp(8),dp(14),dp(8))
+        setTextColor(color(when {
+            !enabled -> Design.color.tc_ds1_disabled_text
+            primary -> Design.color.tc_ds1_on_accent
+            else -> Design.color.tc_ds1_accent
+        }))
+        background = WorkspaceChrome.ripple(activity,color(when {
+            !enabled -> Design.color.tc_ds1_disabled_container
+            primary -> Design.color.tc_ds1_accent
+            else -> Design.color.tc_ds1_surface_raised
+        }),dp(12).toFloat())
+        isEnabled = enabled
+        setOnClickListener { go() }
+        parent.addView(this,LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(6) })
+    }
+
+    internal fun item(parent: LinearLayout, title: String, detail: String, go: (() -> Unit)? = null) {
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumHeight = dp(52)
+            setPadding(dp(12),dp(4),dp(12),dp(4))
+            background = WorkspaceChrome.ripple(activity,color(Design.color.tc_ds1_surface_raised),dp(10).toFloat())
+            if (go != null) {
+                contentDescription = listOf(title,detail).filter(String::isNotBlank).joinToString(". ")
+                isFocusable = true
+                setOnClickListener { go() }
+            }
         }
+        parent.addView(row,LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(6) })
+        label(row,if (go == null) title else "$title  ›",15f,true)
+        if (detail.isNotBlank()) label(row,detail,13f)
+    }
+
+    internal fun badge(parent: LinearLayout, caption: String, tone: Int = Design.color.tc_ds1_accent) {
+        TextView(activity).apply {
+            text = caption
+            textSize = 12f
+            setTypeface(null,Typeface.BOLD)
+            setTextColor(color(tone))
+            setPadding(dp(10),dp(4),dp(10),dp(4))
+            background = WorkspaceChrome.shape(color(Design.color.tc_ds1_surface_raised),dp(12).toFloat())
+            parent.addView(this,LinearLayout.LayoutParams(-2,-2).apply { topMargin = dp(4) })
+        }
+    }
     internal fun card(parent: LinearLayout, heading: String) = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16),dp(12),dp(16),dp(12))
@@ -362,8 +453,9 @@ internal class CompanyWorkspace(
         parent.addView(this, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(12) })
         label(this,heading,19f,true)
     }
-    internal fun input(parent: LinearLayout, title: String, value: String = "", multi: Boolean = false) =
-        EditText(activity).apply {
+    internal fun input(parent: LinearLayout, title: String, value: String = "", multi: Boolean = false): EditText {
+        label(parent,title,13f,true)
+        return EditText(activity).apply {
             hint = title
             contentDescription = title
             setText(value)
@@ -371,6 +463,7 @@ internal class CompanyWorkspace(
             minHeight = dp(48)
             parent.addView(this, LinearLayout.LayoutParams(-1,-2))
         }
+    }
 
     internal fun form(title: String, submit: String, fields: (LinearLayout) -> (() -> Unit)) {
         val panel = LinearLayout(activity).apply {
@@ -378,6 +471,11 @@ internal class CompanyWorkspace(
             setPadding(dp(20),dp(8),dp(20),dp(8))
         }
         val submitForm = fields(panel)
+        val problem = label(panel,"",14f).apply {
+            visibility = View.GONE
+            setTextColor(color(Design.color.tc_ds1_danger))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
         val container = ScrollView(activity).apply { addView(panel) }
         dialog = AlertDialog.Builder(activity).setTitle(title).setView(container)
             .setNegativeButton("Cancel",null).setPositiveButton(submit, null).create()
@@ -386,11 +484,50 @@ internal class CompanyWorkspace(
             sheet.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 try { submitForm(); sheet.dismiss() }
                 catch (e: Exception) {
-                    label(panel,e.message ?: "Check the values and try again.")
+                    problem.text = e.message ?: "Check the values and try again."
+                    problem.visibility = View.VISIBLE
+                    container.post { container.fullScroll(View.FOCUS_DOWN) }
                 }
             }
         }
+        sheet.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         sheet.show()
+    }
+
+    internal fun choiceField(parent: LinearLayout, title: String, values: List<String>): () -> Int {
+        label(parent,title,13f,true)
+        val select = android.widget.Spinner(activity).apply {
+            contentDescription = title
+            minimumHeight = dp(48)
+            adapter = android.widget.ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,values)
+        }
+        parent.addView(select)
+        return { select.selectedItemPosition }
+    }
+
+    internal fun segments(parent: LinearLayout, options: List<String>, selected: String, select: (String) -> Unit) {
+        val row = LinearLayout(activity).apply {
+            setPadding(dp(4),dp(4),dp(4),dp(4))
+            background = WorkspaceChrome.shape(color(Design.color.tc_ds1_surface_raised),dp(14).toFloat())
+        }
+        parent.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(12) })
+        for (option in options) {
+            val active = option == selected
+            val control = Button(activity).apply {
+                text = option
+                textSize = 13f
+                isAllCaps = false
+                minWidth = 0
+                minHeight = dp(48)
+                setPadding(dp(3),0,dp(3),0)
+                isSelected = active
+                setTextColor(color(if (active) Design.color.tc_ds1_accent else Design.color.tc_ds1_text_secondary))
+                background = WorkspaceChrome.ripple(activity,color(
+                    if (active) Design.color.tc_ds1_surface else Design.color.tc_ds1_surface_raised),dp(10).toFloat())
+                setOnClickListener { select(option) }
+            }
+            row.addView(control,LinearLayout.LayoutParams(0,-1,1f))
+        }
     }
 
     internal fun choose(title: String, options: List<String>, onChoice: (Int) -> Unit) {
@@ -407,43 +544,40 @@ internal class CompanyWorkspace(
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(color(Design.color.tc_ds1_canvas))
-            setPadding(dp(16),dp(12),dp(16),dp(8))
             setOnApplyWindowInsetsListener { view, insets ->
-                view.setPadding(dp(16)+insets.systemWindowInsetLeft, dp(12)+insets.systemWindowInsetTop,
-                    dp(16)+insets.systemWindowInsetRight, dp(8)+insets.systemWindowInsetBottom)
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val edges = insets.getInsets(android.view.WindowInsets.Type.systemBars() or
+                        android.view.WindowInsets.Type.displayCutout() or android.view.WindowInsets.Type.ime())
+                    view.setPadding(edges.left,edges.top,edges.right,edges.bottom)
+                }
                 insets
             }
         }
         activity.setContentView(root)
         root.requestApplyInsets()
-        label(root,"Trackium Core",23f,true)
-        val tabs = LinearLayout(activity)
-        root.addView(HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(tabs)
-        })
-        for (destination in primary) tabs.addView(Button(activity).apply {
-            text = destination
-            isAllCaps = false
-            minHeight = dp(48)
-            isSelected = page == destination
-            isEnabled = page != destination
-            setOnClickListener { open(destination) }
-        })
-        if (busy) root.addView(ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply {
-            isIndeterminate = true
-            contentDescription = "Loading company workspace"
-        }, LinearLayout.LayoutParams(-1,dp(4)))
-        area = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val contentScroll = ScrollView(activity).apply { isSaveEnabled = false; addView(area) }
-        root.addView(contentScroll, LinearLayout.LayoutParams(-1,0,1f))
-        scroll = contentScroll
-        rendered = "$page/${shipmentId.orEmpty()}/${deviceId.orEmpty()}"
-        val y = positions[rendered] ?: 0
-        contentScroll.post { contentScroll.scrollTo(0,y) }
-        CoreShellNavigation.create(activity)?.let { root.addView(it) }
-
-        label(area,page,26f,true)
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20),dp(10),dp(20),dp(8))
+            setBackgroundColor(color(Design.color.tc_ds1_surface))
+        }
+        root.addView(header)
+        val heading = LinearLayout(activity).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+        header.addView(heading)
+        val titles = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        heading.addView(titles,LinearLayout.LayoutParams(0,-2,1f))
+        label(titles,"Trackium Core",12f)
+        label(titles,page,25f,true)
+        if (api.connected() && page !in listOf("Settings","Minima","Company","More")) {
+            val refreshButton = android.widget.ImageButton(activity).apply {
+                setImageResource(android.R.drawable.ic_popup_sync)
+                setColorFilter(color(Design.color.tc_ds1_accent))
+                contentDescription = "Refresh"
+                isEnabled = !busy
+                background = WorkspaceChrome.ripple(activity,color(Design.color.tc_ds1_surface_raised),dp(12).toFloat())
+                setOnClickListener { refresh() }
+            }
+            heading.addView(refreshButton,LinearLayout.LayoutParams(dp(48),dp(48)))
+        }
         if (api.connected()) {
             val source = when {
                 api.validUntil() <= System.currentTimeMillis() -> "Access needs renewal"
@@ -451,24 +585,38 @@ internal class CompanyWorkspace(
                 lastSuccess == 0L -> "Checking connection"
                 else -> "Gateway · updated " + java.text.DateFormat.getTimeInstance().format(java.util.Date(lastSuccess))
             }
-            label(area,"${api.name()} · $source",14f)
+            badge(header,"${api.name()} · $source",if (offline) Design.color.tc_ds1_warning else Design.color.tc_ds1_accent)
         }
+        if (busy) root.addView(ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            contentDescription = "Loading company workspace"
+        }, LinearLayout.LayoutParams(-1,dp(4)))
+        area = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16),dp(12),dp(16),dp(10))
+        }
+        val contentScroll = ScrollView(activity).apply { isSaveEnabled = false; addView(area) }
+        root.addView(contentScroll, LinearLayout.LayoutParams(-1,0,1f))
+        scroll = contentScroll
+        rendered = "$page/${shipmentId.orEmpty()}/${deviceId.orEmpty()}"
+        val y = positions[rendered] ?: 0
+        contentScroll.post { contentScroll.scrollTo(0,y) }
+        root.addView(WorkspaceChrome.navigation(activity,tab,::dp,::navigate))
+
         if (error.isNotBlank()) {
             label(area,error,15f).accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
 
         }
         if (retry != null && canWrite()) action(area,"Retry last request") { retry?.invoke() }
-        if (api.connected() && page !in listOf("Settings","Minima","Company")) {
-            action(area,"Refresh",!busy) { refresh() }
-        }
 
-        if (page !in listOf("Home","Company","Minima","Settings") && !api.connected()) {
+        if (page !in listOf("Home","Company","Minima","Settings","More") && !api.connected()) {
             label(area,"Connect a company to open this workspace.")
             action(area,"Connect company") { open("Company") }
             return
         }
         when (page) {
             "Home" -> home()
+            "More" -> more()
             "Company" -> company()
             "Settings" -> settings()
             "Minima" -> minima()
@@ -483,33 +631,59 @@ internal class CompanyWorkspace(
     }
 
     private fun home() {
-        if (api.connected()) {
-            val rows = records(data(shipList()),"shipments")
-            val overview = card(area,api.name())
-            label(overview,"${rows.count { it.optString("status") == "active" }} active · " +
-                "${rows.count { it.optBoolean("temperature_violation") || it.optBoolean("route_violation") }} flagged in this shipment page")
-            for (row in rows.filter { it.optBoolean("temperature_violation") || it.optBoolean("route_violation") }.take(3))
-                action(overview,row.optString("name")) { shipment(row.getString("id")) }
-            for (item in rows.sortedByDescending { it.optString("updated_at") }.take(3)) {
-                val path = "/v1/shipments/" + CompanyProtocol.id(item.getString("id"))
-                val openConditions = records(data("$path/completion"),"unmet_conditions")
-                if (openConditions.isNotEmpty()) label(overview,"${item.optString("name")} · ${openConditions.size} outstanding completion checks")
-                records(data(recentEvents(item)),"events").lastOrNull()?.let {
-                    label(overview,"${item.optString("name")} · ${it.optString("event_type").replace('_',' ')} · ${it.optString("event_time")}")
-                }
-            }
-            action(overview,"Create shipment",canWrite()) { workflows.shipmentForm(null,null) }
-            action(overview,"Open Fleet") { open("Fleet") }
-            action(overview,"Find shipment") { open("Shipments") }
-        } else {
-            val overview = card(area,"Standalone Core")
-            label(overview,controller.coreState)
-            action(overview,"Connect company") { open("Company") }
+        if (!api.connected()) {
+            val node = card(area,"Standalone Core")
+            badge(node,"Local Minima")
+            label(node,controller.coreState)
+            item(node,"Minima and Wallet","Node status and local wallet access") { open("Minima") }
+            val connection = card(area,"Company logistics")
+            label(connection,"Connect to manage your company’s shipments, trackers and evidence.")
+            action(connection,"Connect company",primary = true) { open("Company") }
+            return
         }
-        val shortcuts = card(area,"Core tools")
-        action(shortcuts,"Company connection") { open("Company") }
-        action(shortcuts,"Minima and Wallet") { open("Minima") }
-        action(shortcuts,"Settings") { open("Settings") }
+        val rows = records(data(shipList()),"shipments")
+        val active = rows.count { it.optString("status") == "active" }
+        val attention = rows.filter { row ->
+            val shipment = "/v1/shipments/" + row.getString("id")
+            row.optBoolean("temperature_violation") || row.optBoolean("route_violation") ||
+                records(data("$shipment/completion"),"unmet_conditions").isNotEmpty()
+        }
+        val overview = card(area,"Shipment attention")
+        badge(overview,"$active active · ${attention.size} require attention",
+            if (attention.isEmpty()) Design.color.tc_ds1_accent else Design.color.tc_ds1_warning)
+        label(overview,"Based on the loaded shipment page.",13f)
+        if (attention.isEmpty()) label(overview,if (busy) "Checking shipments…" else "No open alerts in this page.")
+        for (row in attention.take(4)) {
+            val signals = buildList {
+                if (row.optBoolean("temperature_violation")) add("Temperature alert")
+                if (row.optBoolean("route_violation")) add("Route alert")
+                val checks = records(data("/v1/shipments/${row.getString("id")}/completion"),"unmet_conditions")
+                if (checks.isNotEmpty()) add("${checks.size} completion checks")
+            }
+            item(overview,row.optString("name"),signals.joinToString(" · ")) { shipment(row.getString("id")) }
+        }
+        action(overview,"Create shipment",canWrite(),primary = true) { workflows.shipmentForm(null,null) }
+        val recent = card(area,"Recent activity")
+        val recentRows = rows.flatMap { shipment ->
+            records(data(recentEvents(shipment)),"events").map { shipment to it }
+        }.sortedByDescending { it.second.optString("event_time") }.take(4)
+        if (recentRows.isEmpty()) label(recent,"No recent events loaded.")
+        for ((row,event) in recentRows) {
+            item(recent,event.optString("event_type").replace('_',' '),
+                "${row.optString("name")} · ${event.optString("event_time")}") { shipment(row.getString("id"),"Activity") }
+        }
+    }
+
+    private fun more() {
+        val work = card(area,"Company workspace")
+        item(work,"Activity","Shipment events and operational reports") { open("Activity") }
+        item(work,"Evidence","Verification and publication records") { open("Evidence") }
+        item(work,"Company",if (api.connected()) api.name() else "Connect with a QR invitation") { open("Company") }
+        val local = card(area,"Core")
+        item(local,"Minima","Embedded node status and local tools") { open("Minima") }
+        if (CoreShellNavigation.hasWallet())
+            item(local,"Wallet","Open the local Minima wallet") { CoreShellNavigation.openWallet(activity) }
+        item(local,"Settings","Appearance and advanced tools") { open("Settings") }
     }
 
     private fun company() {
@@ -522,7 +696,7 @@ internal class CompanyWorkspace(
                     dialog = AlertDialog.Builder(activity).setTitle("Disconnect company?")
                         .setMessage("This removes this installation’s company access. You can reconnect with a new invitation.")
                         .setNegativeButton("Cancel",null).setPositiveButton("Disconnect") { _,_ ->
-                            run({ api.disconnect() }) { offline = false; retry = null; page = "Home" }
+                            run({ api.disconnect() }) { offline = false; navigate("Home") }
                         }.show()
                 }
             }
@@ -572,7 +746,7 @@ internal class CompanyWorkspace(
     private fun selectedShipments(): List<JSONObject> = records(data(shipList()),"shipments")
     private fun shipments() {
         val tools = card(area,"Shipment workspace")
-        action(tools,"Create shipment",canWrite()) { workflows.shipmentForm(null,null) }
+        action(tools,"Create shipment",canWrite(),primary = true) { workflows.shipmentForm(null,null) }
         action(tools,"Filter · $status") {
             val values = listOf("All","Draft","Active","Delivered","Completed","Cancelled","Archived")
             choose("Shipment status",values) { status = values[it]; shipmentCursor = null; refresh() }
@@ -589,9 +763,9 @@ internal class CompanyWorkspace(
         }
         if (rows.isEmpty()) label(area,"No matching shipments on this page.")
         for (item in rows) {
-            val row = card(area,item.optString("name"))
-            label(row,item.optString("status").replaceFirstChar(Char::uppercase))
-            action(row,"Open shipment") { shipment(item.getString("id")) }
+            item(area,item.optString("name"),item.optString("status").replaceFirstChar(Char::uppercase)) {
+                shipment(item.getString("id"))
+            }
         }
         pageButtons(data(shipList()),shipmentCursor) { shipmentCursor = it; refresh() }
     }
@@ -615,7 +789,11 @@ internal class CompanyWorkspace(
 
     private fun fleet() {
         selector(area)
-        val path = shipPath() ?: return
+        val path = shipPath()
+        if (path == null) {
+            label(card(area,"No shipment selected"),"Choose a shipment to see its route and tracker positions.")
+            return
+        }
         val item = data(path) ?: return
         val pane = card(area,item.optString("name"))
         val selected = item.optString("device_id")
@@ -632,44 +810,69 @@ internal class CompanyWorkspace(
         val road = calculation?.let { runCatching { FieldRoads.fromGateway(it,roadPoints) }.getOrNull() }
         val fix = location?.let(PhysicalPositions::current)
         val cell = location?.let(PhysicalPositions::cell)
+        badge(pane,if (offlineRoads.isEmpty()) "Schematic · no basemap" else "Offline basemap")
         val map = ObservationPlot(activity,fix,emptyList(),points,road,offlineRoads,viewport,
             color(Design.color.tc_ds1_warning),color(Design.color.tc_ds1_accent),
-            color(Design.color.tc_ds1_text_secondary),cell)
-        pane.addView(map,LinearLayout.LayoutParams(-1,dp(300)))
-        label(pane,"Planned checkpoints · " + (if (road == null) "No active road geometry" else "Calculated road route"))
-        label(pane,"GNSS: ${fix?.measured ?: "unavailable"} · Cell/LBS: " +
-            (cell?.let { "approximate ±${it.accuracy.toInt()} m, ${it.age(Instant.now()).name.lowercase()}" } ?: "unavailable"))
+            color(Design.color.tc_ds1_text_secondary),cell,
+            chart = ObservationPlot.ChartStyle(color(Design.color.tc_ds1_surface_raised),
+                color(Design.color.tc_ds1_outline_subtle),color(Design.color.tc_ds1_info),
+                color(Design.color.tc_ds1_surface),color(Design.color.tc_ds1_text)))
+        pane.addView(map,LinearLayout.LayoutParams(-1,dp(238)).apply { topMargin = dp(8) })
         val controls = LinearLayout(activity)
         pane.addView(controls)
-        for ((name,zoom) in listOf("Zoom in" to 1.4f,"Zoom out" to 0.7f,"Fit shipment" to 0f)) {
+        for ((name,zoom) in listOf("Zoom in" to 1.4f,"Zoom out" to 0.7f,"Fit all" to 0f,"Fit route" to -1f)) {
             val control = Button(activity).apply {
-                text = name
+                text = when (name) { "Zoom in" -> "+"; "Zoom out" -> "−"; else -> name }
+                contentDescription = name
                 isAllCaps = false
+                minWidth = 0
+                setPadding(0,0,0,0)
                 minHeight = dp(48)
-                setOnClickListener { if (zoom == 0f) map.fit(true) else map.zoom(zoom) }
+                background = WorkspaceChrome.ripple(activity,color(Design.color.tc_ds1_surface_raised),dp(9).toFloat())
+                isEnabled = zoom != -1f || road != null
+                setOnClickListener { if (zoom <= 0f) map.fit(zoom == -1f) else map.zoom(zoom) }
             }
-            controls.addView(control,LinearLayout.LayoutParams(0,-2,1f))
+            controls.addView(control,LinearLayout.LayoutParams(0,-2,1f).apply {
+                topMargin = dp(4)
+                marginEnd = dp(3)
+            })
         }
         if (offlineRoads.isNotEmpty()) label(pane,"Offline road linework · OpenStreetMap contributors",13f)
-        for (point in records(item,"checkpoints")) label(pane,point.optString("name"))
+        badge(pane,if (road == null) "Active road unavailable" else "Calculated road route · solid")
+        badge(pane,"Planned checkpoints · numbered",Design.color.tc_ds1_warning)
+        badge(pane,if (fix == null) "GNSS unavailable" else "GNSS · ${fix.measured}",Design.color.tc_ds1_info)
+        val cellLabel = cell?.let { "Approximate Cell/LBS · ±${it.accuracy.toInt()} m · ${it.age(Instant.now()).name.lowercase()}" }
+        label(pane,cellLabel ?: "Cell/LBS unavailable",13f)
+        val checkpointNames = records(item,"checkpoints").ifEmpty { records(item,"route") }.map { it.optString("name") }
+        action(pane,"Checkpoints · ${checkpointNames.size}",checkpointNames.isNotEmpty()) {
+            choose("Planned checkpoints",checkpointNames.mapIndexed { index,name -> "${index + 1} · $name" }) {}
+        }
         action(pane,"Open shipment") { shipment(item.getString("id")) }
     }
 
     private fun devices() {
         val tools = card(area,"Company trackers")
-        action(tools,"Register device",canWrite()) { workflows.manageDevice("Register device","/v1/account/device",null) }
-        action(tools,"Activate tracker",canWrite() && data("/v1/session")?.optBoolean("device_activation") == true) {
-            workflows.activateDevice()
+        action(tools,"Register device",canWrite(),primary = true) { workflows.manageDevice("Register device","/v1/account/device",null) }
+        val session = data("/v1/session")
+        val extra = buildList {
+            if (session?.optBoolean("device_activation") == true) add("Activate tracker")
+            if (session?.optBoolean("can_enroll_aovx") == true) add("Enroll physical tracker")
         }
-        action(tools,"Enroll physical tracker",canWrite() && data("/v1/session")?.optBoolean("can_enroll_aovx") == true) {
-            workflows.enrollDevice()
+        if (extra.isNotEmpty()) action(tools,"Tracker setup",canWrite()) {
+            choose("Tracker setup",extra) {
+                if (extra[it] == "Activate tracker") workflows.activateDevice() else workflows.enrollDevice()
+            }
         }
         val rows = records(data(deviceList()),"devices")
-        if (rows.isEmpty()) label(area,"No devices on this page.")
+        if (rows.isEmpty()) label(area,if (busy) "Loading trackers…" else "No trackers on this page.")
         for (device in rows) {
-            val row = card(area,device.optString("label"))
-            label(row,"${device.optString("mode")} · ${if (device.optBoolean("enabled")) "Enabled" else "Disabled"}")
-            action(row,"View device") { openDevice(device.getString("id")) }
+            val id = device.getString("id")
+            val kind = device.optString("identity_kind",device.optString("mode"))
+            val source = when (kind) { "physical" -> "Physical tracker"; "synthetic" -> "Synthetic"; else -> kind.replace('_',' ') }
+            val diagnostic = data("/v1/devices/$id/diagnostics")
+            val recent = diagnostic?.optString("packet_recency")?.replace('_',' ')
+            item(area,device.optString("label"),listOfNotNull(source,
+                if (device.optBoolean("enabled")) "Enabled" else "Disabled",recent).joinToString(" · ")) { openDevice(id) }
         }
         pageButtons(data(deviceList()),deviceCursor) { deviceCursor = it; refresh() }
     }
@@ -689,16 +892,24 @@ internal class CompanyWorkspace(
         val rows = records(events,"events")
         for (event in rows.asReversed()
             .filter { activityFilter != "Operational evidence" }) {
-            val row = card(area,event.optString("event_type").replace('_',' '))
-            label(row,"${event.optString("event_time")} · ${event.optString("source_trust")}")
+            val category = event.optString("event_type")
+            val row = card(area,category.replace('_',' ').replaceFirstChar(Char::uppercase))
+            badge(row,if (category.contains("violation") || category.contains("alert")) "Attention" else "Cargo event",
+                if (category.contains("violation") || category.contains("alert")) Design.color.tc_ds1_warning else Design.color.tc_ds1_info)
+            label(row,"${ship.optString("name")} · ${event.optString("event_time")}",13f)
+            label(row,event.optString("source_trust"),13f)
         }
         if (rows.size == 100) action(area,"Next events") { eventAfter = events!!.getInt("next_after"); refresh() }
         if (eventAfter > 0) action(area,"First events") { eventAfter = 0; refresh() }
         val timeline = data("$path/evidence-timeline")
+        if (rows.isEmpty() && records(timeline,"items").isEmpty())
+            label(pane,if (busy) "Loading events…" else "No events for this shipment.")
         for (event in records(timeline,"items").filter { activityFilter != "Cargo events" &&
                 (activityFilter != "Operational evidence" || it.optString("source") != "cargo") }) {
             val row = card(area,event.optString("category","Evidence").replace('_',' '))
-            label(row,"${event.optString("occurred_at")} · ${event.optString("provenance")}")
+            badge(row,event.optString("source","Evidence").replaceFirstChar(Char::uppercase),Design.color.tc_ds1_info)
+            label(row,"${ship.optString("name")} · ${event.optString("occurred_at")}",13f)
+            label(row,event.optString("provenance").replace('_',' '),13f)
         }
     }
 

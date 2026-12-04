@@ -84,11 +84,12 @@ class CompanyWorkspaceDeviceTest {
             assertEquals(ship,created.getString("id"))
             reopened.call("/v1/shipments/$ship","PATCH",JSONObject().put("name","North depot delivery"))
             assertEquals(2,signedWrites)
+            exerciseNavigation()
             captureWorkspace(controller,"light-connected")
             captureWorkspace(controller,"light-shipments","Shipments")
             captureWorkspace(controller,"light-shipment","Shipment",ship)
-            captureWorkspace(controller,"light-routes-checkpoints","Shipment",ship, visibleHeading = "Road routes")
-            captureWorkspace(controller,"light-operations","Shipment",ship, visibleHeading = "Operational reports")
+            captureWorkspace(controller,"light-routes-checkpoints","Shipment",ship, section = "Route")
+            captureWorkspace(controller,"light-operations","Shipment",ship, section = "Operations")
             captureWorkspace(controller,"light-fleet","Fleet",ship)
             captureWorkspace(controller,"light-devices","Devices")
             captureWorkspace(controller,"light-device","Device", device = tracker)
@@ -96,9 +97,18 @@ class CompanyWorkspaceDeviceTest {
             captureWorkspace(controller,"light-evidence","Evidence",ship)
             captureWorkspace(controller,"light-minima","Minima")
             captureWorkspace(controller,"light-settings","Settings")
+            captureWorkspace(controller,"light-more","More")
             ThemePreference.set(app,"dark")
             captureWorkspace(controller,"dark-connected")
             captureWorkspace(controller,"dark-fleet","Fleet",ship)
+            captureWorkspace(controller,"dark-more","More")
+            captureWorkspace(controller,"dark-shipments","Shipments")
+            captureWorkspace(controller,"dark-shipment","Shipment",ship)
+            captureWorkspace(controller,"dark-operations","Shipment",ship,section = "Operations")
+            captureWorkspace(controller,"dark-devices","Devices")
+            captureWorkspace(controller,"dark-activity","Activity",ship)
+            captureWorkspace(controller,"dark-evidence","Evidence",ship)
+            captureWorkspace(controller,"dark-settings","Settings")
             denied = true
             assertEquals(401,(runCatching { reopened.call("/v1/session") }.exceptionOrNull() as CompanyFailure).status)
             assertFalse(reopened.connected())
@@ -112,6 +122,40 @@ class CompanyWorkspaceDeviceTest {
             installed.set(null,null)
             ThemePreference.set(app,"system")
             TrackiumCoreAccess.install { false }
+        }
+    }
+
+    private fun exerciseNavigation() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            fun press(name: String) {
+                val deadline = SystemClock.elapsedRealtime() + 5000
+                var clicked = false
+                while (!clicked && SystemClock.elapsedRealtime() < deadline) {
+                    scenario.onActivity { activity ->
+                        val root = activity.findViewById<View>(android.R.id.content)
+                        val target = descend(root).firstOrNull {
+                            it.isClickable && (it.contentDescription?.toString()?.substringBefore(". ") == name ||
+                                (it as? TextView)?.text == name)
+                        }
+                        clicked = target?.performClick() == true
+                    }
+                    if (!clicked) SystemClock.sleep(50)
+                }
+                assertTrue("Unable to open $name", clicked)
+            }
+            press("More")
+            press("Settings")
+            @Suppress("DEPRECATION")
+            scenario.onActivity { it.onBackPressed() }
+            press("Shipments")
+            press(name)
+            press("Operations")
+            scenario.recreate()
+            press("Route")
+            @Suppress("DEPRECATION")
+            scenario.onActivity { it.onBackPressed() }
+            press(name)
+            press("Overview")
         }
     }
 
@@ -148,7 +192,7 @@ class CompanyWorkspaceDeviceTest {
     }
 
     private fun captureWorkspace(controller: AppController, filename: String, page: String = "Home",
-        shipment: String? = null, device: String? = null, visibleHeading: String? = null) {
+        shipment: String? = null, device: String? = null, section: String = "Overview") {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val settle = SystemClock.elapsedRealtime() + 5000
             while (controller.busy.get() && SystemClock.elapsedRealtime() < settle) SystemClock.sleep(50)
@@ -160,6 +204,7 @@ class CompanyWorkspaceDeviceTest {
                     putString("company.page",page)
                     putString("company.shipment",shipment)
                     putString("company.device",device)
+                    putString("company.section",section)
                 })
                 workspace.resume()
             }
@@ -170,7 +215,7 @@ class CompanyWorkspaceDeviceTest {
                 scenario.onActivity { activity ->
                     val root = activity.findViewById<ViewGroup>(android.R.id.content)
                     loaded = labels(root).any { it == page } &&
-                        (!controller.company.connected() || page in listOf("Settings","Minima") ||
+                        (!controller.company.connected() || page in listOf("Settings","Minima","More") ||
                             labels(root).any { it.contains("Gateway · updated") })
                 }
                 if (!loaded) SystemClock.sleep(100)
@@ -179,16 +224,16 @@ class CompanyWorkspaceDeviceTest {
             scenario.onActivity { activity ->
                 val root = activity.findViewById<ViewGroup>(android.R.id.content)
                 val data = labels(root)
-                if (page == "Shipment") assertTrue(data.any { it == "Operational reports" })
-                if (page == "Device") assertTrue(data.any { it == "Position observations" })
-                if (page == "Fleet") assertTrue(data.any { it.contains("Calculated road route") })
-                if (visibleHeading != null) {
-                    val heading = descend(root).filterIsInstance<TextView>().first { it.text.toString() == visibleHeading }
-                    val scroll = descend(root).filterIsInstance<android.widget.ScrollView>().first()
-                    val rect = android.graphics.Rect(0,0,heading.width,heading.height)
-                    scroll.offsetDescendantRectToMyCoords(heading,rect)
-                    scroll.scrollTo(0,rect.top + scroll.scrollY)
+                if (page == "Shipment") {
+                    val heading = when (section) {
+                        "Route" -> "Road routes"
+                        "Operations" -> "Operational reports"
+                        else -> "Shipment actions"
+                    }
+                    assertTrue("Missing shipment section $section", heading in data)
                 }
+                if (page == "Device") assertTrue("Position observations" in data)
+                if (page == "Fleet") assertTrue(data.any { it.contains("Calculated road route") })
                 val image = Bitmap.createBitmap(root.width,root.height,Bitmap.Config.ARGB_8888)
                 root.draw(Canvas(image))
                 val dir = File(activity.getExternalFilesDir(null),"core-review").apply { mkdirs() }
@@ -293,7 +338,15 @@ class CompanyWorkspaceDeviceTest {
         val shipment = JSONObject().put("id",ship).put("name",name).put("status","draft")
             .put("device_id",tracker).put("route",points).put("checkpoints",points)
             .put("event_sequence",1).put("workspace_version",0).put("source_trust","unverified")
-        val device = JSONObject().put("id",tracker).put("label","Northline tracker").put("mode","real").put("enabled",true)
+        val observedAt = Instant.now().minusSeconds(45).toString()
+        val cell = JSONObject().put("status","resolved").put("fresh",true)
+            .put("received_at",observedAt).put("resolved_at",observedAt).put("measured_at",observedAt)
+            .put("position",JSONObject().put("source","cell").put("trust","unverified")
+                .put("latitude",0.00025).put("longitude",0.0007).put("accuracy_m",34))
+        val device = JSONObject().put("id",tracker).put("label","Northline tracker").put("mode","real")
+            .put("enabled",true).put("last_cell_position",cell)
+        val fix = JSONObject().put("trust","unverified").put("occurred_at",observedAt).put("received_at",observedAt)
+            .put("gps",JSONObject().put("latitude",-0.00015).put("longitude",0.00045))
         val summary = JSONObject().put("distance_m",110).put("estimated_duration_s",20)
         val leg = JSONObject().put("shape","???o}@")
         val route = JSONObject(summary.toString()).put("geometry_format","polyline6").put("legs",JSONArray(listOf(leg)))
@@ -312,7 +365,9 @@ class CompanyWorkspaceDeviceTest {
             "/v1/shipments/$ship/proofs" -> JSONObject().put("proofs",JSONArray())
             "/v1/devices" -> JSONObject().put("devices",JSONArray(listOf(device)))
             "/v1/devices/$tracker" -> device
-            "/v1/devices/$tracker/location" -> JSONObject().put("device_id",tracker).put("location",JSONObject.NULL)
+            "/v1/devices/$tracker/location" -> JSONObject().put("device_id",tracker).put("location",fix)
+            "/v1/devices/$tracker/radio-positions" -> JSONObject().put("positions",JSONArray(listOf(cell)))
+            "/v1/devices/$tracker/diagnostics" -> JSONObject().put("binding","bound").put("packet_recency","recent")
             "/v1/proof-publisher" -> JSONObject().put("enabled",false)
             else -> JSONObject()
         }
