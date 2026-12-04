@@ -184,6 +184,9 @@ class PublisherTest {
         val custom = "trk_" + job.wire.substring(14)
         val sign = "txnsign id:$custom publickey:auto"
         assertTrue(policy.allows("status",false))
+        assertEquals("scripts address:0x" + job.address.substring(2).uppercase(java.util.Locale.ROOT),
+            policy.nodeCommand("scripts address:${job.address}"))
+
         assertFalse(policy.allows(sign,true))
         store.save(job.id,JSONObject().put("proof_id",job.id).put("wire",job.wire)
             .put("phase","SIGN_REQUESTED").put("sign_requested",true))

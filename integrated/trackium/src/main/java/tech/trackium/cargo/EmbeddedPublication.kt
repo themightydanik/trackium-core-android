@@ -42,6 +42,15 @@ internal class PublicationCommands(private val job: ProofProtocol.Job, private v
         }
     }
 
+    fun nodeCommand(command: String): String {
+        // The embedded wallet indexes scripts by MiniData's uppercase hexadecimal form.
+        val nodeAddress = "0x" + address.substring(2).uppercase(java.util.Locale.ROOT)
+        return when (command.substringBefore(' ')) {
+            "scripts","coins","txnaddamount" -> command.replace("address:$address","address:$nodeAddress")
+            else -> command
+        }
+    }
+
     private fun artifact(state: JSONObject,key: String) = state.optString(key).takeIf(String::isNotEmpty)
         ?.let { runCatching { ProofProtocol.artifact(it) }.getOrNull() }
 }
@@ -81,7 +90,7 @@ internal class EmbeddedPublication(
             check(signingRequested.compareAndSet(false,true)) { "Signing was already requested" }
         val latch = CountDownLatch(1)
         var reply: JSONObject? = null
-        api.Command(command,{ enabled && commands.allows(command,approved) }) {
+        api.Command(commands.nodeCommand(command),{ enabled && commands.allows(command,approved) }) {
             if (enabled) reply = it
             latch.countDown()
         }

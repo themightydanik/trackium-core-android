@@ -495,7 +495,7 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             badge(pane,"Publication · $publication")
             if (proof.optString("mode") == "test") badge(pane,"TEST ONLY")
             val network = proof.optString("chain_id")
-            val txpow = proof.optString("txpow_id")
+            val txpow = (proof.opt("txpow_id") as? String).orEmpty()
             if (network.isNotBlank()) label(pane,"Minima network · $network",13f)
             if (proof.opt("included_height") is Number) label(pane,"Reported block · ${proof.getLong("included_height")}",13f)
             if (proof.opt("confirmations") is Number)
@@ -504,9 +504,9 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             val fixture = saved?.optBoolean("private_fixture") == true
             if (fixture) badge(pane,"PRIVATE CHAIN FIXTURE")
             if (txpow.isNotBlank()) label(pane,"TxPoW ID\n$txpow",13f)
-            val transaction = proof.optString("transaction_id")
+            val transaction = (proof.opt("transaction_id") as? String).orEmpty()
             if (transaction.isNotBlank()) label(pane,"Transaction · $transaction",13f)
-            val wire = proof.optString("wire")
+            val wire = (proof.opt("wire") as? String).orEmpty()
             if (wire.isNotBlank()) label(pane,"Commitment · $wire",13f)
             val inclusion = saved?.optJSONObject("local_inclusion")
             if (inclusion?.optBoolean("found") == true) {
