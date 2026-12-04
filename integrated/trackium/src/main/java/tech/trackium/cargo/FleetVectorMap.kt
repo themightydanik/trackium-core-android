@@ -33,6 +33,7 @@ internal class FleetVectorMap(
     private val save: (CameraPosition) -> Unit,
     private val selected: (String, Int) -> Unit,
     private val ready: (Boolean) -> Unit,
+    private val latestFix: PhysicalPositions.Fix? = fixes.lastOrNull(),
 ) : FrameLayout(context) {
     private var mapView: MapView? = null
     private var map: MapLibreMap? = null
@@ -69,6 +70,14 @@ internal class FleetVectorMap(
             .logoEnabled(false).attributionEnabled(false))
         mapView = view
         view.alpha = 0f
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> view.parent?.requestDisallowInterceptTouchEvent(true)
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                    view.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            false
+        }
         addView(view, LayoutParams(-1,-1))
         view.onCreate(null)
         view.onStart()
@@ -149,7 +158,7 @@ internal class FleetVectorMap(
         route.filter { it.size > 1 }.forEach { feature("route",0,"LineString",JSONArray(it.map(::pair))) }
         stops.forEachIndexed { index, stop -> feature("checkpoint",index,"Point",pair(stop)) }
         fixes.forEachIndexed { index, fix ->
-            feature("gnss",index,"Point",pair(LocalFieldPlan.Stop(fix.latitude,fix.longitude)))
+            feature(if (fix == latestFix) "gnss" else "historical",index,"Point",pair(LocalFieldPlan.Stop(fix.latitude,fix.longitude)))
         }
         cell?.let {
             feature("radio",0,"Point",pair(LocalFieldPlan.Stop(it.latitude,it.longitude)))
@@ -169,7 +178,7 @@ internal class FleetVectorMap(
         fun overlay(json: String) { layers.put(JSONObject(json).put("source","fleet")) }
         overlay("""{"id":"fleet-uncertainty","type":"fill","filter":["==",["get","kind"],"uncertainty"],"paint":{"fill-color":"#d89232","fill-opacity":0.23,"fill-outline-color":"#ad6b17"}}""")
         overlay("""{"id":"fleet-route","type":"line","filter":["==",["get","kind"],"route"],"paint":{"line-color":"#007c9c","line-width":5},"layout":{"line-join":"round","line-cap":"round"}}""")
-        overlay("""{"id":"fleet-marker","type":"circle","filter":["==",["geometry-type"],"Point"],"paint":{"circle-color":["match",["get","kind"],"checkpoint","#215054","radio","#be7624","#237cdd"],"circle-radius":["match",["get","kind"],"checkpoint",9,"radio",8,6],"circle-stroke-color":"#ffffff","circle-stroke-width":2}}""")
+        overlay("""{"id":"fleet-marker","type":"circle","filter":["==",["geometry-type"],"Point"],"paint":{"circle-color":["match",["get","kind"],"checkpoint","#215054","radio","#be7624","historical","#8090a3","#237cdd"],"circle-radius":["match",["get","kind"],"checkpoint",9,"radio",8,"historical",4,6],"circle-stroke-color":"#ffffff","circle-stroke-width":2}}""")
         overlay("""{"id":"fleet-checkpoint-label","type":"symbol","filter":["==",["get","kind"],"checkpoint"],"layout":{"text-font":["NotoSansRegular"],"text-field":["get","label"],"text-size":11,"text-allow-overlap":true},"paint":{"text-color":"#ffffff"}}""")
         return JSONObject().put("version",8).put("glyphs","$base/glyphs/{fontstack}/{range}.pbf")
             .put("sources",JSONObject()

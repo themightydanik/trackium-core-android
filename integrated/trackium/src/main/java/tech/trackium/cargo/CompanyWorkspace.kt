@@ -937,8 +937,8 @@ internal class CompanyWorkspace(
             vectorCameras[fleetId],{ vectorCameras[fleetId] = it },{ kind,index ->
                 if (kind == "checkpoint") showCheckpoint(index)
                 else form(device?.optString("label") ?: "Tracker observation","Done") { fields ->
-                    if (kind == "gnss") fixes.getOrNull(index)?.let {
-                        label(fields,"AOVX GNSS · ${it.latitude}, ${it.longitude}")
+                    if (kind == "gnss" || kind == "historical") fixes.getOrNull(index)?.let {
+                        label(fields,"AOVX ${if (kind == "historical") "historical GNSS" else "GNSS"} · ${it.latitude}, ${it.longitude}")
                         label(fields,"Measured ${it.measured} · received ${it.received}",13f)
                     }
                     if (kind == "radio" && cell != null) {
@@ -956,7 +956,7 @@ internal class CompanyWorkspace(
                     map.visibility = android.view.View.GONE
                     basemap.text = "© OpenStreetMap contributors · Protomaps"
                 }
-            })
+            },latestFix = fix)
         vector?.let { mapFrame.addView(it,android.widget.FrameLayout.LayoutParams(-1,-1)) }
         mapFrame.addView(map,android.widget.FrameLayout.LayoutParams(-1,-1))
         pane.addView(mapFrame,LinearLayout.LayoutParams(-1,dp(310)).apply { topMargin = dp(8) })
@@ -994,7 +994,17 @@ internal class CompanyWorkspace(
             label(pane,"AOVX radio estimate · measured ${cell.measured ?: "unknown"}",13f)
             label(pane,"Received ${cell.received} · resolved ${cell.resolved}",13f)
         }
-        if (fix != null) label(pane,"AOVX GNSS · received ${fix.received}",13f)
+        if (fix != null) {
+            val now = Instant.now()
+            val age = when {
+                fix.measured > now -> "Freshness unknown"
+                fix.measured < now.minusSeconds(300) -> "Stale measurement"
+                else -> "Recent measurement"
+            }
+            label(pane,"${device?.optString("label") ?: "AOVX tracker"} · ${fix.latitude}, ${fix.longitude} · $age",13f)
+            label(pane,"AOVX GNSS · received ${fix.received}",13f)
+        }
+        if (history.isNotEmpty()) label(pane,"Historical GNSS · separate points",13f)
         val checkpointNames = checkpoints.map { it.first.optString("name") }
         action(pane,"Checkpoints · ${checkpointNames.size}",checkpointNames.isNotEmpty()) {
             choose("Planned checkpoints",checkpointNames.mapIndexed { index,name -> "${index + 1} · $name" }, ::showCheckpoint)
