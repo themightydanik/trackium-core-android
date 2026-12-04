@@ -67,8 +67,10 @@ internal class EmbeddedPublication(
     override val enabled get() = !closed && foreground() && TrackiumCoreAccess.authorized() &&
         (fixtureGuard?.invoke() ?: true)
     init {
-        if (privateFixture) require(android.os.Build.HARDWARE.contains("ranchu") ||
-            android.os.Build.FINGERPRINT.contains("generic"))
+        if (privateFixture) {
+            require(context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
+            require(android.os.Build.HARDWARE.contains("ranchu") || android.os.Build.FINGERPRINT.contains("generic"))
+        }
         require(fixtureResult == null || privateFixture)
     }
 

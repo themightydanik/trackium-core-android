@@ -522,6 +522,7 @@ internal class CompanyWorkflows(private val ui: CompanyWorkspace) {
             val verification = proof.opt("verification") as? String
             item(pane,"Independent verification",when {
                 proof.optString("mode") == "test" -> "Test evidence only"
+                confirmed -> "Verified by Gateway against chain evidence"
                 verification.isNullOrBlank() -> "No independent result reported"
                 else -> verification.replace('_',' ')
             })
